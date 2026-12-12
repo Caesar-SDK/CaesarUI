@@ -1,0 +1,8 @@
+<resources>
+    <string name="gallery_name">CaesarUI Gallery</string>
+    <style name="GalleryTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0F1219</item>
+        <item name="android:colorAccent">#A873F5</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

@@ -73,3 +73,7 @@ struct Settings {
 [主题和尺寸](docs/DESIGN.md) · [验证与性能](docs/VALIDATION.md) · [第三方依赖](docs/THIRD_PARTY.md) · [待办与发布检查](ROADMAP.md)
 
 当前实测环境是 Windows x64、MSVC 和 D3D11。图表、文件管理、设备列表等页面是组合示例。请按[组件目录](COMPONENTS.md)判断可独立调用的接口。高对比度和减少动效已接入，读屏桥接、混合 DPI 多屏与长时间资源占用仍需在目标产品中验收。
+
+## Android gallery
+
+The standalone [Android component gallery](examples/android/README.md) follows the same 18-page catalog. It uses native touch and text input; its layered glass is an Android variant, not the Windows DX11 renderer.

@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.caesarui.gallery.qa">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+    <application android:label="CaesarUI smoke tests"/>
+    <instrumentation android:name=".GallerySmoke" android:targetPackage="dev.caesarui.gallery"
+        android:label="Gallery device smoke"/>
+</manifest>
