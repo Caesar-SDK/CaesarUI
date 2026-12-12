@@ -1,6 +1,7 @@
 #pragma once
 
 #include <caesarui/components.hpp>
+#include <imgui_internal.h> // ImGui 1.91: table-wide background channel
 #include <vector>
 #include <cstdio>
 
@@ -145,8 +146,19 @@ TableResult DataTable(const char* id, const DataColumn* columns, int count, int 
     const ImVec2 end{original.x+w,original.y+h};
     dl->AddRectFilled(original,end,ImGui::GetColorU32(base),17*s);
     dl->AddRect(original,end,ImGui::GetColorU32(ImGuiCol_Border,hc?1.f:.55f),17*s,0,hc?2*s:1.f);
-    dl->AddRectFilled({original.x+inset,original.y+inset},{end.x-inset,original.y+inset+header},
-        ImGui::GetColorU32(component_detail::Mix(base,text,hc?.13f:.047f)),10*s,ImDrawFlags_RoundCornersTop);
+    // Header and rows share the shell instead of meeting at two boxed edges.
+    const ImVec2 headA{original.x+inset,original.y+inset};
+    const ImVec2 headB{end.x-inset,headA.y+header};
+    if(headB.x>headA.x) {
+        const int first=dl->VtxBuffer.Size;
+        dl->AddRectFilled(headA,headB,IM_COL32_WHITE,11*s,ImDrawFlags_RoundCornersTop);
+        ImGui::ShadeVertsLinearColorGradientKeepAlpha(dl,first,dl->VtxBuffer.Size,headA,
+            {headA.x,headB.y},ImGui::GetColorU32(component_detail::Mix(base,text,hc?.15f:.065f)),
+            ImGui::GetColorU32(base));
+        if(!hc && headB.x-headA.x>24*s)
+            dl->AddLine({headA.x+10*s,headB.y-.5f*s},{headB.x-10*s,headB.y-.5f*s},
+                ImGui::GetColorU32(component_detail::Mix(base,border,.29f)),(std::max)(1.f,s*.55f));
+    }
     ImGui::BeginGroup();
     ImGui::SetCursorScreenPos({original.x+inset,original.y+inset});
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding,{std::round(14*s),0});
@@ -161,8 +173,9 @@ TableResult DataTable(const char* id, const DataColumn* columns, int count, int 
     ImGui::PushStyleColor(ImGuiCol_HeaderHovered,component_detail::Mix(base,text,hc?.19f:.065f));
     ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab,component_detail::Fade(text,hc?.80f:.22f));
     const bool scrollX=inner<o.minWidth;
-    ImGuiTableFlags flags=ImGuiTableFlags_ScrollY|ImGuiTableFlags_PadOuterX|ImGuiTableFlags_BordersInnerH|
+    ImGuiTableFlags flags=ImGuiTableFlags_ScrollY|ImGuiTableFlags_PadOuterX|
         ImGuiTableFlags_NoBordersInBodyUntilResize|ImGuiTableFlags_SizingStretchProp;
+    if (hc) flags|=ImGuiTableFlags_BordersInnerH;
     if (o.sortable) flags|=ImGuiTableFlags_Sortable;
     if (o.resizable) flags|=ImGuiTableFlags_Resizable;
     if (o.reorderable) flags|=ImGuiTableFlags_Reorderable;
@@ -196,9 +209,27 @@ TableResult DataTable(const char* id, const DataColumn* columns, int count, int 
             const bool sorted=o.sortable && state.sortColumn==c;
             ImGui::PushID(c);
             // Retain the native header hitbox, focus, resizing and drag handles.
-            ImGui::PushStyleColor(ImGuiCol_Text,ImVec4(0,0,0,0));
+            const auto clear=ImVec4(0,0,0,0);
+            ImGui::PushStyleColor(ImGuiCol_Text,clear);
+            ImGui::PushStyleColor(ImGuiCol_Header,clear);
+            ImGui::PushStyleColor(ImGuiCol_HeaderHovered,clear);
+            ImGui::PushStyleColor(ImGuiCol_HeaderActive,clear);
+            ImGui::PushStyleColor(ImGuiCol_NavCursor,clear);
             ImGui::TableHeader(title);
-            ImGui::PopStyleColor();
+            ImGui::PopStyleColor(5);
+            const bool held=ImGui::IsItemActive();
+            const bool hot=ImGui::IsItemHovered();
+            const bool keyFocus=ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
+            if ((held || hot || keyFocus) && ImGui::IsItemVisible()) {
+                const auto l=ImGui::GetItemRectMin(), r=ImGui::GetItemRectMax();
+                const ImVec2 a{l.x+3*s,l.y+3*s}, b{r.x-3*s,r.y-3*s};
+                if (b.x>a.x && b.y>a.y) {
+                    auto* head=ImGui::GetWindowDrawList();
+                    const auto tint=component_detail::Mix(base,held?accent:text,held?.22f:hc?.24f:.11f);
+                    head->AddRectFilled(a,b,ImGui::GetColorU32(tint),8*s);
+                    if (keyFocus) head->AddRect(a,b,ImGui::GetColorU32(ImGuiCol_NavCursor),8*s,0,1.5f*s);
+                }
+            }
             ImGui::PopID();
             const float y=p.y+header*.5f;
             const float arrow=sorted?17*s:0;
@@ -229,10 +260,13 @@ TableResult DataTable(const char* id, const DataColumn* columns, int count, int 
             const auto origin=ImGui::GetCursorScreenPos();
             if (state.editing!=key) {
                 const bool selected=state.selected==key;
-                if (selected) ImGui::PushStyleColor(ImGuiCol_HeaderHovered,component_detail::Mix(base,accent,hc?.36f:.21f));
+                ImGui::PushStyleColor(ImGuiCol_Header,ImVec4(0,0,0,0));
+                ImGui::PushStyleColor(ImGuiCol_HeaderHovered,ImVec4(0,0,0,0));
+                ImGui::PushStyleColor(ImGuiCol_HeaderActive,ImVec4(0,0,0,0));
+                ImGui::PushStyleColor(ImGuiCol_NavCursor,ImVec4(0,0,0,0));
                 const bool hit=ImGui::Selectable("##row",selected,
                     ImGuiSelectableFlags_SpanAllColumns|ImGuiSelectableFlags_AllowDoubleClick,{0,rowH});
-                if (selected) ImGui::PopStyleColor();
+                ImGui::PopStyleColor(4);
                 hover=ImGui::IsItemHovered();
                 const bool focus=ImGui::IsItemFocused();
                 if (hit || (focus && ImGui::GetIO().NavVisible && !ImGui::GetIO().WantTextInput))
@@ -241,8 +275,20 @@ TableResult DataTable(const char* id, const DataColumn* columns, int count, int 
                     (focus && (ImGui::Shortcut(ImGuiKey_F2) || ImGui::Shortcut(ImGuiKey_Enter)));
                 if (activate) { state.selected=key; out.activated=key; }
             }
-            if (state.editing==key)
-                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0,ImGui::GetColorU32(ImGuiCol_Header));
+            const bool focused=state.editing!=key && ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
+            if (state.selected==key || state.editing==key || hover || focused) {
+                auto* table=ImGui::GetCurrentTable();
+                const ImVec2 a{table->WorkRect.Min.x+3*s,origin.y+3*s};
+                const ImVec2 b{table->WorkRect.Max.x-3*s,origin.y+rowH-3*s};
+                if (b.x>a.x && b.y>a.y) {
+                    ImGui::TablePushBackgroundChannel();
+                    const float radius=7*s;
+                    dl->AddRectFilled(a,b,ImGui::GetColorU32(hover?ImGuiCol_HeaderHovered:ImGuiCol_Header),radius);
+                    if (focused || (hc && state.selected==key))
+                        dl->AddRect(a,b,ImGui::GetColorU32(ImGuiCol_NavCursor),radius,0,1.5f*s);
+                    ImGui::TablePopBackgroundChannel();
+                }
+            }
             for (int c=0;c<count;++c) {
                 if (c && !ImGui::TableSetColumnIndex(c)) continue;
                 const auto p=c?ImGui::GetCursorScreenPos():origin;

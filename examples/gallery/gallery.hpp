@@ -66,7 +66,34 @@ inline std::string lower(std::string_view s) {
     for(char& ch:r) ch=static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     return r;
 }
+enum class WindowAction : int { None=-1, Minimize=0, Maximize=1, Close=2 };
+// Shared between gallery layout and Win32 hit testing (physical pixels).
+struct WindowChrome {
+    static constexpr float reserve=130.f;
+    static bool Compact(float w,float s) {return w<760*s;}
+    static ImVec4 Caption(float w,float s,int index) {
+        const float x=std::round(w-(reserve-6.f-index*38.f)*s);
+        const float y=std::round((Compact(w,s)?9.f:20.f)*s);
+        return {x,y,x+std::round(36*s),y+std::round(38*s)};
+    }
+    bool enabled=false,maximized=false,modal=false;
+    float dragHeight=0;
+    int hover=-1,pressed=-1,count=0;
+    std::array<ImVec4,6> controls{};
+    WindowAction action=WindowAction::None;
+    void keep_client(ImVec2 a,ImVec2 b) {
+        if(count<int(controls.size())) controls[count++]={a.x,a.y,b.x,b.y};
+    }
+    bool is_client(float x,float y) const {
+        for(int i=0;i<count;++i) {
+            const auto& r=controls[i];
+            if(x>=r.x && x<r.z && y>=r.y && y<r.w) return true;
+        }
+        return false;
+    }
+};
 struct Gallery {
+    WindowChrome chrome;
     float dpi=1,cardRadius=24,cardOpacity=1.f,motionSpeed=1.f,progress=.45f,blend=.65f;
     float bend=23.f, gloss=1.f;
     ice_glass::dx11::BackdropRegion scene{};
@@ -121,7 +148,15 @@ struct Gallery {
     ImVec2 drag{.53f,.56f};
     bool motionOn=false;
     caesarui::ToastQueue notices;
-    int backdrop_mode() const { return themeIndex==3?2:(is_light()?1:0); }
+    float backdropLight=-1.f, sideReveal=-1.f, pageEnter=1.f;
+    bool contrastFrame=false;
+    ImU32 renderedAccent=0;
+    int shownPage=-1;
+    static float approach(float value,float target,float dt,float speed) {
+        if(value<0.f || std::abs(value-target)<.002f) return target;
+        return target+(value-target)*std::exp(-speed*std::clamp(dt,0.f,.05f));
+    }
+    float backdrop_mode() const { return contrastFrame?2.f:backdropLight; }
     bool is_light() const { return themeIndex==0 || ((themeIndex==2||themeIndex==4)&&!systemDark); }
     void select_preview_page(int n) { page=std::clamp(n,0,int(PageCount)-1); }
     void set_light() { themeIndex=0; }
@@ -217,12 +252,15 @@ struct Gallery {
             const auto a=ImGui::GetCursorScreenPos();
             ImGui::PushID(k);
             const bool active=page==k && query.empty();
-            if(ImGui::InvisibleButton("page",{width,h},ImGuiButtonFlags_EnableNav)) {page=k;query.clear();}
+            if(component_detail::Target("page",{width,h})) {page=k;query.clear();}
             const bool hot=ImGui::IsItemHovered();
             if(hot) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             const float t=component_detail::Motion("light",hot?1.f:0.f,ReducedMotion());
-            if(active || t>0)
-                dl->AddRectFilled(a,{a.x+width,a.y+h},active?c.selection:alpha(c.hover,unsigned(t*140)),s(10));
+            const float mark=component_detail::Motion("selection",active?1.f:0.f,ReducedMotion(),24.f);
+            if(t>0) dl->AddRectFilled(a,{a.x+width,a.y+h},alpha(c.hover,unsigned(t*140)),s(10));
+            if(mark>0) dl->AddRectFilled(a,{a.x+width,a.y+h},alpha(c.selection,unsigned(mark*255.f)),s(10));
+            if(ImGui::IsItemFocused() && ImGui::GetIO().NavVisible)
+                dl->AddRect({a.x+dpi,a.y+dpi},{a.x+width-dpi,a.y+h-dpi},c.focus,s(10),0,s(1.5f));
             if(active && HighContrast()) dl->AddRect(a,{a.x+width,a.y+h},c.focus,s(10),0,s(2));
             DrawIcon(dl,page_icon(k),{a.x+s(21),a.y+h*.5f},s(17),active?c.link:hot?c.text:c.secondary);
             draw_text(active?strong:body,{a.x+s(41),a.y+(h-(active?strong:body)->FontSize)*.5f},
@@ -590,9 +628,9 @@ struct Gallery {
             if(!showPermission && Button(ui_label("Restore tab","恢复标签").c_str())) showPermission=true;
             gap();
             if(Button(ui_label("Actions","更多操作").c_str())) ImGui::OpenPopup("navigation-actions");
-            if(BeginPopover("navigation-actions",xy(222,102))) {
-                if(ImGui::MenuItem(tr("Add bookmark","添加收藏"),nullptr,&sticky)) set_notice(tr("Bookmark changed","收藏已更新"));
-                if(ImGui::BeginMenu(ui_label("More","更多").c_str())) {if(ImGui::MenuItem(tr("Copy label","复制名称"))) ImGui::SetClipboardText("CaesarUI"); ImGui::EndMenu();}
+            if(BeginMenuPopover("navigation-actions",2,s(222))) {
+                if(PopoverMenuItem(tr("Add bookmark","添加收藏"),nullptr,&sticky)) set_notice(tr("Bookmark changed","收藏已更新"));
+                if(BeginPopoverMenu(ui_label("More","更多").c_str())) {if(PopoverMenuItem(tr("Copy label","复制名称"))) ImGui::SetClipboardText("CaesarUI"); ImGui::EndMenu();}
                 EndPopover();
             }
             ImGui::SameLine();
@@ -644,12 +682,15 @@ struct Gallery {
             note(tr("Hover to pause a notice. Click to dismiss it.","悬停暂停计时，点击关闭通知。"));
             gap(2);
             auto dialog=ui_label("Confirm action","确认操作");
-            if(Button(ui_label("Open dialog","打开确认框").c_str(),{.variant=ButtonVariant::Primary})) OpenDialog(dialog.c_str());
+            const bool open=Button(ui_label("Open dialog","打开确认框").c_str(),{.variant=ButtonVariant::Primary});
+            ImGui::SameLine(0,s(10));
+            Button(ui_label("Hover for a tooltip","悬停查看提示").c_str(),{.variant=ButtonVariant::Ghost,.pull=false});
+            GlassItemTooltip(tr("Glass affects only the backdrop.","玻璃只影响背景，文字仍然清楚。"));
+            if(open) OpenDialog(dialog.c_str());
             const auto result=ConfirmDialog(dialog.c_str(),tr("Apply these changes?","要应用这些修改吗？"),tr("Apply","应用"),tr("Cancel","取消"),false,heading);
             if(result==DialogResult::Accepted) set_notice(tr("Changes applied","已应用修改"));
             if(result==DialogResult::Cancelled) notices.Push(tr("No changes applied","未修改"));
-            ImGui::SameLine(); ImGui::TextUnformatted(tr("Hover for a tooltip","悬停查看提示"));
-            ImGui::SetItemTooltip("%s",tr("Glass affects only the backdrop.","玻璃只影响背景，文字仍然清楚。"));
+
         });
         gap(1);
         panel("confirm",tr("Slide to confirm","滑动确认"),[&](float width){
@@ -996,6 +1037,48 @@ struct Gallery {
             set_notice(tr("Sample copied","已复制示例"));
         }
     }
+    void draw_window_controls(float w) {
+        using namespace caesarui;
+        const auto& c=design.colors;
+        auto* dl=ImGui::GetWindowDrawList();
+        const char* labels[]={tr("Minimize","最小化"),
+            chrome.maximized?tr("Restore","还原"):tr("Maximize","最大化"),tr("Close","关闭")};
+        const char* keys[]={"caption-min","caption-max","caption-close"};
+        for(int i=0;i<3;++i) {
+            const auto r=WindowChrome::Caption(w,dpi,i);
+            const ImVec2 a{r.x,r.y}, b{r.z,r.w};
+            set_pos(a.x,a.y);
+            const float mx=(a.x+b.x)*.5f,my=(a.y+b.y)*.5f;
+            if(component_detail::Target(keys[i],{b.x-a.x,b.y-a.y}))
+                chrome.action=static_cast<WindowAction>(i);
+            ImGui::PushID(keys[i]);
+            const float hot=component_detail::Motion("glow",(chrome.hover==i || ImGui::IsItemHovered())?1.f:0.f,ReducedMotion());
+            const float down=component_detail::Motion("down",(chrome.pressed==i || ImGui::IsItemActive())?1.f:0.f,ReducedMotion());
+            ImGui::PopID();
+            if(hot>.001f || down>.001f) {
+                const auto fill=i==2?design_detail::Mix(c.field,c.danger,.48f+.30f*down):design_detail::Mix(c.hover,c.pressed,down);
+                GlassSurface(dl,a,b,s(11),alpha(fill,unsigned(std::max(hot,down)*245)),
+                    alpha(i==2?c.danger:c.border,unsigned(std::max(hot,down)*170)),hot,down,.45f);
+            }
+            const ImU32 ink=c.text;
+            const float thick=std::max(1.f,s(1.45f)), q=s(5);
+            if(i==0) dl->AddLine({mx-q,my+s(3)},{mx+q,my+s(3)},ink,thick);
+            else if(i==1) {
+                if(chrome.maximized) {
+                    const float k=s(2.6f);
+                    const ImVec2 corner[]={{mx-q+k,my-q+k*.2f},{mx-q+k,my-q-k},{mx+q+k,my-q-k},
+                                           {mx+q+k,my+q-k},{mx+q,my+q-k}};
+                    dl->AddPolyline(corner,5,ink,0,thick);
+                }
+                dl->AddRect({mx-q,my-q},{mx+q,my+q},ink,s(1.4f),0,thick);
+            } else {
+                dl->AddLine({mx-q,my-q},{mx+q,my+q},ink,thick);
+                dl->AddLine({mx-q,my+q},{mx+q,my-q},ink,thick);
+            }
+            component_detail::FocusRing(a,b,s(11));
+            GlassItemTooltip(labels[i]);
+        }
+    }
     void frame() {
         const auto& io=ImGui::GetIO();
         // Assign named enums; their binary order is not part of the gallery API.
@@ -1004,8 +1087,39 @@ struct Gallery {
         design.mode=modes[themeIndex];design.reducedMotion=reduced;
         const caesarui::Density densities[]={caesarui::Density::Compact,caesarui::Density::Standard,caesarui::Density::Comfortable};
         design.density=densities[densityIndex]; design.scale=dpi; design.systemDark=systemDark;
-        design.accent=accent();
-        design.Apply();
+        renderedAccent=design.accent=accent();
+        const bool hc=themeIndex==3;
+        const bool still=reduced || hc || contrastFrame;
+        const float target=is_light()?1.f:0.f;
+        backdropLight=still?target:approach(backdropLight,target,io.DeltaTime,20.f);
+        contrastFrame=hc;
+        design.Rebuild();
+        if(!hc && backdropLight!=target) {
+            using namespace caesarui::design_detail;
+            auto dark=design, light=design;
+            dark.mode=caesarui::ThemeMode::Dark; dark.Rebuild();
+            light.mode=caesarui::ThemeMode::Light; light.Rebuild();
+            auto& c=design.colors;
+            const float b=backdropLight;
+            for(auto key:{&caesarui::SemanticColors::background,&caesarui::SemanticColors::surface,
+                          &caesarui::SemanticColors::elevated,&caesarui::SemanticColors::overlay,
+                          &caesarui::SemanticColors::field,&caesarui::SemanticColors::border,
+                          &caesarui::SemanticColors::divider,&caesarui::SemanticColors::accent,
+                          &caesarui::SemanticColors::selection,&caesarui::SemanticColors::hover,
+                          &caesarui::SemanticColors::pressed,&caesarui::SemanticColors::shadow,
+                          &caesarui::SemanticColors::highlight}) c.*key=Mix(dark.colors.*key,light.colors.*key,b);
+            // Interpolating white and black text through gray makes labels vanish.
+            // Choose contrasting ink while the surfaces continue their blend.
+            const float field=Luminance(c.field);
+            const auto black=IM_COL32(0,0,0,255), white=IM_COL32_WHITE;
+            const auto ink=field>.17913f?black:white;
+            c.text=Ink(c.text,c.field,ink,4.5f);
+            c.secondary=Ink(c.secondary,c.field,ink,4.5f);
+            c.link=Ink(c.accent,c.field,ink,4.5f);
+            c.focus=Ink(c.accent,c.field,ink,3.2f);
+            c.onAccent=Luminance(c.accent)>.17913f?black:white;
+        }
+        design.ApplyResolved(ImGui::GetStyle());
         auto& style=ImGui::GetStyle();
         style.ScrollbarSize=s(6);
         style.Colors[ImGuiCol_ScrollbarBg]={0,0,0,0};
@@ -1027,71 +1141,106 @@ struct Gallery {
             ImGuiWindowFlags_NoBringToFrontOnFocus|ImGuiWindowFlags_NoScrollWithMouse);
         using namespace caesarui;
         scene={};
-        const float w=io.DisplaySize.x,h=io.DisplaySize.y,header=s(80),footer=showMetrics?s(34):s(12);
+        const float w=io.DisplaySize.x,h=io.DisplaySize.y,footer=showMetrics?s(34):s(12);
+        const bool chromeCompact=chrome.enabled && WindowChrome::Compact(w,dpi);
+        const float header=s(chromeCompact?111.f:80.f);
+        const float toolbarY=s(chromeCompact?81.f:39.f);
+        chrome.count=0;
+        chrome.dragHeight=header;
+        const auto chromeItem=[&]{if(chrome.enabled) chrome.keep_client(ImGui::GetItemRectMin(),ImGui::GetItemRectMax());};
         const bool compact=w<s(925);
         const float pad=s(compact?16.f:28.f);
         const bool showInspector=inspector && w>=s(700);
-        const bool showNav=side && w>=s(640) && (!showInspector || w>=s(1010));
-        const float nav=showNav?s(compact?180.f:215.f):0,inspect=showInspector?s(258):0;
+        const bool navFits=w>=s(640) && (!showInspector || w>=s(1010));
+        const bool showNav=side && navFits;
+        const float navTarget=showNav?1.f:0.f;
+        sideReveal=still||!navFits?navTarget:approach(sideReveal,navTarget,io.DeltaTime,20.f);
+        const float navWidth=s(compact?180.f:215.f);
+        const float nav=std::round(navWidth*sideReveal),inspect=showInspector?s(258):0;
         const float remaining=w-nav-inspect;
         const float contentW=std::min(remaining-pad*2,s(1300));
         const float contentX=nav+std::floor((remaining-contentW)*.5f);
         const float bodyH=std::max(s(120),h-header-footer);
         auto* draw=ImGui::GetWindowDrawList();
         draw->AddRectFilled({0,0},{w,header},c.background);
+        if(chrome.enabled) {
+            // Restrained tinted top edge; keep the caption and controls crisp.
+            draw->AddRectFilledMultiColor({0,0},{w,header},
+                alpha(c.accent,22),alpha(c.accent,12),alpha(c.accent,0),alpha(c.accent,0));
+        }
         draw->AddRectFilled({0,h-footer},{w,h},c.background);
-        if(showNav) {
-            draw->AddRectFilled({0,0},{nav,h},design_detail::Mix(c.surface,c.background,.37f));
-            draw->AddLine({nav,0},{nav,h},c.divider,1);
+        if(nav>0) {
+            draw->AddRectFilled({0,chrome.enabled?header:0.f},{nav,h},design_detail::Mix(c.surface,c.background,.37f));
+            draw->AddLine({nav,chrome.enabled?header:0.f},{nav,h},c.divider,1);
         }
         const float brandX=s(showNav&&compact?26.f:36.f);
-        const ImVec2 brand{brandX,s(39)};
-        const bool home=showNav || w>s(680);
+        const ImVec2 brand{brandX,s(chromeCompact?28.f:39.f)};
+        const bool home=chrome.enabled || showNav || w>s(680);
         if(home) {
-            set_pos(brandX-s(18),s(14));
+            set_pos(brandX-s(18),brand.y-s(24));
             if(ImGui::InvisibleButton("##home",xy(116,48),ImGuiButtonFlags_EnableNav)){page=Overview;query.clear();}
+            chromeItem();
             for(int j=0;j<3;j++) {
                 draw->PathArcTo(brand,s(15-4.5f*j),.42f+j*.48f,5.49f+j*.48f,42);
                 draw->PathStroke(HighContrast()?c.link:design_detail::Mix(c.link,is_light()?IM_COL32(124,51,219,255):IM_COL32(199,151,255,255),.48f*j),0,s(3.1f));
             }
             draw_text(heading,{brandX+s(25),brand.y-heading->FontSize*.5f},c.text,"CaesarUI");
         }
-        const float tools=w-s(16)-s(38);
-        set_pos(tools,s(20));
+        const float tools=w-s(16)-s(38)-(chrome.enabled&&!chromeCompact?s(WindowChrome::reserve):0.f);
+        set_pos(tools,toolbarY-s(19));
         if(IconButton("inspector",Icon::Inspector,tr("Inspector","属性面板"),inspector,s(38))) {
             inspector=!inspector;
             if(w<s(700) && inspector) {page=ThemeEditor;inspector=false;query.clear();}
         }
-        set_pos(tools-s(44),s(20));
+        chromeItem();
+        set_pos(tools-s(44),toolbarY-s(19));
         if(IconButton("theme",is_light()?Icon::Moon:Icon::Sun,tr("Switch theme","切换明暗主题"),false,s(38)))
             themeIndex=is_light()?1:0;
+        chromeItem();
         const float languageX=tools-s(180);
-        set_pos(languageX,s(39)-ImGui::GetFrameHeight()*.5f);
+        set_pos(languageX,toolbarY-ImGui::GetFrameHeight()*.5f);
         int lang=int(language);
         const char* locales[]={tr("System","跟随系统"),"简体中文","English"};
+        const auto languagePos=ImGui::GetCursorScreenPos();
         if(Select("language",lang,locales,3,s(122))) language=static_cast<Language>(lang);
-        set_pos(showNav?nav-s(50):s(home?158.f:14.f),s(20));
+        if(chrome.enabled) chrome.keep_client(languagePos,{languagePos.x+s(122),languagePos.y+ImGui::GetFrameHeight()});
+        const float closedToggle=s(home?158.f:14.f);
+        set_pos(std::lerp(closedToggle,navWidth-s(50),sideReveal),(chromeCompact?brand.y:toolbarY)-s(19));
         if(IconButton("sidebar",Icon::Sidebar,tr("Toggle sidebar","切换侧栏"),false,s(38))) {
             if(!showNav && inspector && w<s(1010)) inspector=false;
             side=!showNav;
         }
-        const float searchX=std::max(contentX,showNav?nav+pad:s(home?206.f:62.f));
-        const float searchW=std::max(s(120),std::min(s(354),languageX-searchX-s(20)));
-        set_pos(searchX,s(39)-ImGui::GetFrameHeight()*.5f);
+        chromeItem();
+        const float searchX=chromeCompact?s(16):std::max(contentX,std::lerp(s(home?206.f:62.f),navWidth+pad,sideReveal));
+        const float searchW=std::max(chrome.enabled?s(72):s(120),std::min(s(354),languageX-searchX-s(14)));
+        const auto searchY=toolbarY-ImGui::GetFrameHeight()*.5f;
+        set_pos(searchX,searchY);
         if(ImGui::IsKeyChordPressed(ImGuiMod_Ctrl|ImGuiKey_K) && !ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup)) ImGui::SetKeyboardFocusHere();
         if(InputText("##find",query,{.hint=tr("Search components","搜索组件"),.width=searchW,
             .clearable=true,.search=true,.navigateResults=true})) resultIndex=0;
+        if(chrome.enabled) chrome.keep_client({searchX,searchY},{searchX+searchW,searchY+ImGui::GetFrameHeight()});
         if(query.empty() && searchW>s(248) && !ImGui::IsItemActive()) {
             const float x=searchX+searchW-s(65);
-            draw->AddRect({x,s(28)},{x+s(49),s(50)},c.border,s(6));
-            draw_text(caption,{x+s(8),s(39)-caption->FontSize*.5f},c.secondary,"Ctrl K");
+            draw->AddRect({x,toolbarY-s(11)},{x+s(49),toolbarY+s(11)},c.border,s(6));
+            draw_text(caption,{x+s(8),toolbarY-caption->FontSize*.5f},c.secondary,"Ctrl K");
         }
-        if(showNav) {
-            set_pos(s(12),header-s(2));
-            ImGui::BeginChild("##side",{nav-s(16),h-header-s(5)},ImGuiChildFlags_None,ImGuiWindowFlags_NoBackground);
-            navigation(nav-s(24));ImGui::EndChild();
+        if(chrome.enabled) {
+            draw->AddLine({0,header-s(.5f)},{w,header-s(.5f)},alpha(c.border,115),1.f);
+            draw_window_controls(w);
         }
-        set_pos(contentX-s(10),header);
+        if(nav>0) {
+            const float navTop=header+std::round(s(8));
+            set_pos(s(12)+nav-navWidth,navTop);
+            ImGui::BeginChild("##side",{navWidth-s(16),std::max(s(1),h-navTop-footer)},
+                              ImGuiChildFlags_None,ImGuiWindowFlags_NoBackground);
+            navigation(navWidth-s(24));ImGui::EndChild();
+        }
+        if(shownPage!=page) {
+            pageEnter=shownPage<0 || still ? 1.f : 0.f;
+            shownPage=page;
+        }
+        pageEnter=still?1.f:approach(pageEnter,1.f,io.DeltaTime,21.f);
+        set_pos(contentX-s(10),header+std::round(s(9)*(1.f-pageEnter)));
         // Separate scroll, focus and animation state per page, including search.
         ImGui::PushID(query.empty()?page:int(PageCount));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,xy(10,8));
@@ -1110,6 +1259,7 @@ struct Gallery {
         }
         if(showMetrics) note_footer(w,h,footer,compact?pad:nav+pad);
         notices.Draw();
+        chrome.modal=ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup);
         ImGui::End();
     }
     void note_footer(float w,float h,float f,float pad) {

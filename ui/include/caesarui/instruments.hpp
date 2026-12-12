@@ -105,32 +105,63 @@ struct Lens {
         return {x + dx*scale, y + dy*scale};
     }
     void rail(ImDrawList* dl, float left, float right, float radius, ImU32 fill, ImU32 rest) const {
-        const int first = dl->VtxBuffer.Size;
-        dl->AddCircleFilled({left,y}, radius, fill);
-        dl->AddCircleFilled({right,y}, radius, rest);
-        // Subdivide only under the moving lens. Work is independent of DPI
-        // and track length, and adjacent strips share their exact endpoints.
-        const auto half = [&](float edge, ImU32 ink) {
-            const float sign = edge < x ? -1.f : 1.f;
-            const float distance = (std::min)(rx, std::abs(edge-x));
-            const int steps = strength > .001f ? 14 : 1;
-            float previous = x;
-            for (int i = 1; i <= steps + 1; ++i) {
-                const float p = i > steps ? edge : x + sign*distance*(float(i)/steps);
-                if (p != previous)
-                    dl->AddRectFilled({(std::min)(p,previous),y-radius}, {(std::max)(p,previous),y+radius}, ink);
-                previous = p;
+        if (!(radius>0.f && right>=left)) return;
+        // One continuous antialiased contour instead of separate strips.
+        // Color is split by scissor, so the join has no AA seam or overlap.
+        ImVec2 contour[64];
+        int n=0;
+        const auto point=[&](float px,float py){contour[n++]=warp(px,py);};
+        const float lo=std::clamp(x-rx,left,right);
+        const float hi=std::clamp(x+rx,left,right);
+        constexpr float pi=3.14159265358979323846f;
+        constexpr int steps=18, cap=12;
+        const auto capPoints=[&](float center,float angle){
+            for(int k=0;k<=cap;++k) {
+                const float a=angle+pi*k/cap;
+                point(center+radius*std::cos(a),y+radius*std::sin(a));
             }
         };
-        half(left,fill); half(right,rest);
-        if (strength > .001f) {
-            for (int i = first; i < dl->VtxBuffer.Size; ++i) {
-                auto& p = dl->VtxBuffer[i].pos;
-                p = warp(p.x,p.y);
-            }
+        for(int k=0;k<=steps;++k) {
+            const float p=std::lerp(lo,hi,float(k)/steps);
+            if(hi>lo && p>left && p<right) point(p,y-radius);
+        }
+        capPoints(right,-pi*.5f);
+        for(int k=steps;k>=0;--k) {
+            const float p=std::lerp(lo,hi,float(k)/steps);
+            if(hi>lo && p>left && p<right) point(p,y+radius);
+        }
+        capPoints(left,pi*.5f);
+        const auto a=dl->GetClipRectMin(),b=dl->GetClipRectMax();
+        const auto half=[&](float l,float r,ImU32 ink){
+            if(r<=l) return;
+            dl->PushClipRect({l,a.y},{r,b.y},true);
+            if(strength>.001f) dl->AddConcavePolyFilled(contour,n,ink);
+            else dl->AddRectFilled({left-radius,y-radius},{right+radius,y+radius},ink,radius);
+            dl->PopClipRect();
+        };
+        const float split=std::clamp(std::round(x),a.x,b.x);
+        const float edge=radius*(1.f+strength)+2.f;
+        // At the ends, give the corresponding round cap to its rail.
+        if(x<=left+.25f) half(a.x,b.x,rest);
+        else if(x>=right-.25f) half(a.x,b.x,fill);
+        else {
+            half((std::max)(a.x,left-edge),split,fill);
+            half(split,(std::min)(b.x,right+edge),rest);
         }
     }
 };
+
+inline void LensThumb(ImDrawList* dl,ImVec2 a,ImVec2 b,float radius,float hover,float hold) {
+    if(HighContrast()) {
+        GlassSurface(dl,a,b,radius,Paint(Color(ImGuiCol_WindowBg)),Paint(Color(ImGuiCol_NavCursor)));
+        return;
+    }
+    const auto white=ImVec4(1,1,1,1);
+    const auto tint=Mix(Color(ImGuiCol_ChildBg),white,.20f+.10f*hold);
+    const auto edge=Mix(Color(ImGuiCol_Border),white,.35f+.21f*hold);
+    GlassSurface(dl,a,b,radius,Paint(Fade(tint,std::lerp(.56f,.35f,hold))),
+                 Paint(Fade(edge,.86f)),hover,hold,.70f);
+}
 } // namespace instrument_detail
 
 // Continuous horizontal slider. Supply the caption and formatted value
@@ -150,26 +181,22 @@ inline bool Slider(const char* id, float& value, float low, float high,
         const float t = std::isfinite(value) && high > low && std::isfinite(high) && std::isfinite(low)
                       ? Clamp01(float((double(value)-low)/(double(high)-low))) : 0;
         const auto glide = Track("slide",t,still,56,.92f);
-        const float hold = Track("hold",active ? 1.f : 0.f,still,26,.65f).x;
+        const float hold = Clamp01(Track("hold",active ? 1.f : 0.f,still,29,.85f).x);
         const float hot = Motion("hover",hover ? 1.f : 0.f,still);
         const float travel = (std::max)(1.f,b.x-a.x-grab-4);
         const float speed = Clamp01(std::abs(glide.v)*travel/(1800*s));
-        const float rx = (std::min)(w*.48f, grab*.5f*(1+.06f*hot+.56f*hold+.14f*speed));
-        const float ry = (std::min)(h*.48f, (11+hot+6*hold-1.3f*speed)*s);
+        const float rx = (std::min)(w*.48f, grab*.47f*(1+.04f*hot+.14f*hold+.05f*speed));
+        const float ry = (std::min)(h*.48f, (11+.5f*hot+2*hold-.6f*speed)*s);
         const float cx = a.x + grab*.5f + 2 + travel*Clamp01(glide.x);
         const float cy = (a.y+b.y)*.5f;
         auto* dl = ImGui::GetWindowDrawList();
         const float radius = (std::min)(4.5f*s, w*.18f);
-        const Lens lens{cx,cy,rx,ry,HighContrast() ? 0.f : Clamp01(hold)*.96f};
+        const Lens lens{cx,cy,rx,ry,HighContrast()?0.f:.09f+.16f*hold};
         const auto track = HighContrast() ? Color(ImGuiCol_Border) :
             Mix(Color(ImGuiCol_FrameBg),Color(ImGuiCol_Text),.14f);
         lens.rail(dl,a.x+radius,b.x-radius,radius,Paint(AccentColor()),Paint(track));
         const ImVec2 tl{cx-rx,cy-ry}, br{cx+rx,cy+ry};
-        const auto white = ImVec4(1,1,1,1);
-        const float frost = HighContrast() ? 1.f : 1-.83f*Clamp01(hold);
-        const auto border = HighContrast() ? Color(ImGuiCol_NavCursor) :
-            Mix(Color(ImGuiCol_Border),white,.42f+.44f*Clamp01(hold));
-        GlassSurface(dl,tl,br,ry,Paint(Fade(white,frost)),Paint(border),hot,0,1.2f);
+        LensThumb(dl,tl,br,ry,hot,hold);
         if (Focused() && ImGui::GetIO().NavVisible)
             dl->AddRect({tl.x-3*s,tl.y-3*s},{br.x+3*s,br.y+3*s},
                         ImGui::GetColorU32(ImGuiCol_NavCursor),ry+3*s,0,2*s);
@@ -280,7 +307,7 @@ inline bool SelectImpl(const char* id, int& selected, const char* const* labels,
     const int previous = selected;
     const bool still = Still(reducedMotion);
     const float s = Scale(), w = Width(width), h = ImGui::GetFrameHeight();
-    const float pad = 6*s, gap = 8*s;
+    const float pad = 8*s, gap = 8*s, rowGap = std::round(4*s);
     ImGui::PushID(id);
     const bool pressed = Target("##open",{w,h});
     const bool hover = ImGui::IsItemHovered();
@@ -318,7 +345,8 @@ inline bool SelectImpl(const char* id, int& selected, const char* const* labels,
         const auto* viewport = ImGui::GetMainViewport();
         const ImVec2 start{viewport->WorkPos.x+gap,viewport->WorkPos.y+gap};
         const ImVec2 end{start.x+viewport->WorkSize.x-2*gap,start.y+viewport->WorkSize.y-2*gap};
-        const float desired = 2*pad + h*(std::min)(count,8);
+        const int visible = (std::min)(count,8);
+        const float desired = 2*pad + h*visible + rowGap*(visible-1);
         const float above = a.y-start.y-gap, below = end.y-b.y-gap;
         const bool up = below < desired && above > below;
         const float ph = (std::min)(desired,(std::max)(2*pad+h,(std::max)(above,below)));
@@ -328,7 +356,7 @@ inline bool SelectImpl(const char* id, int& selected, const char* const* labels,
         ImGui::SetNextWindowPos({x,y});
         ImGui::SetNextWindowSize({pw,ph});
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{pad,pad});
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,rowGap});
         ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize,0.f);
         const auto flags = ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBackground;
         if (ImGui::BeginPopup("##options",flags)) {
@@ -352,7 +380,7 @@ inline bool SelectImpl(const char* id, int& selected, const char* const* labels,
             // do not move with the animation. Rows fade in from the attachment.
             for (int i=0; i<count; ++i) {
                 ImGui::PushID(i);
-                const bool clicked = ImGui::InvisibleButton("##option",{rowWidth,h},ImGuiButtonFlags_EnableNav);
+                const bool clicked = Target("##option",{rowWidth,h});
                 if (i == (selected>=0 && selected<count ? selected : 0)) ImGui::SetItemDefaultFocus();
                 const bool focused = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
                 const bool hotRow = ImGui::IsItemHovered() || focused;
@@ -367,7 +395,7 @@ inline bool SelectImpl(const char* id, int& selected, const char* const* labels,
                     OptionLabel(dl,{l.x+10*s,l.y},{r.x-31*s,r.y},labels[i],
                                 Paint(Fade(text,alpha)),swatches,i,alpha);
                     if (selected == i) Tick(dl,{r.x-16*s,l.y+h*.5f},s,Paint(Fade(accent,alpha)));
-                    if (hotRow) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    if (focused) dl->AddRect({l.x+s,l.y+s},{r.x-s,r.y-s},Paint(Fade(accent,alpha)),9*s,0,1.5f*s);
                 }
                 if (clicked && (alpha > .7f || focused)) {
                     selected = i;

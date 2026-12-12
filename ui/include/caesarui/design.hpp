@@ -171,6 +171,11 @@ struct Design {
     // sizes are absolute so switching monitor DPI never compounds the old scale.
     void Apply(ImGuiStyle& s) {
         Rebuild();
+        ApplyResolved(s);
+    }
+
+    // Apply caller-interpolated semantic colors without resetting the palette.
+    void ApplyResolved(ImGuiStyle& s) const {
         const auto& m = metrics;
         const auto& p = colors;
         const bool hc = mode == ThemeMode::HighContrast;

@@ -45,6 +45,9 @@ int main() {
     int chipEdits = 0, changes = 0, opened = 0;
     float height = 0, firstWidth = 0, scale = 0;
     ImVec2 chip, disabled, minus, plus, header, picker;
+    ImVec2 menuButton, bookmarkItem, moreItem, nestedItem;
+    bool bookmark=false, menuRequested=false, submenuOpen=false;
+    int menuEdits=0, nestedEdits=0;
     std::string filter;
     int city=0,cityEdits=0;
     const char* cities[]={"London","New Delhi","New York","Tokyo","Paris","Seoul","Sydney"};
@@ -87,6 +90,26 @@ int main() {
         picker.x+=35;picker.y+=10;
         if(SearchableSelect("searchable",city,filter,cities,IM_ARRAYSIZE(cities),{.width=250,.visibleRows=3}))
             ++cityEdits;
+        if(Button("Menu test")) ImGui::OpenPopup("actions");
+        menuButton=center();
+        menuRequested=ImGui::IsPopupOpen("actions");
+        submenuOpen=false;
+        if(BeginMenuPopover("actions",2,215)) {
+            require(ImGui::GetWindowHeight()<=2*ImGui::GetTextLineHeight()+33*scale,
+                    "menu height should fit two rows");
+            if(PopoverMenuItem("Bookmark",nullptr,&bookmark)) ++menuEdits;
+            bookmarkItem=center();
+            submenuOpen=BeginPopoverMenu("More");
+            moreItem=center();
+            if(submenuOpen) {
+                require(ImGui::GetWindowHeight()<=ImGui::GetTextLineHeight()+24*scale,
+                        "one-row submenu keeps natural height");
+                if(PopoverMenuItem("Copy title")) ++nestedEdits;
+                nestedItem=center();
+                ImGui::EndMenu();
+            }
+            EndPopover();
+        }
         ImGui::End();
         notices.Draw("events");
         ImGui::Render();
@@ -147,6 +170,16 @@ int main() {
     key(ImGuiKey_Enter);
     require(city==2 && cityEdits==1,"empty results must not emit changes");
     click({600,450});run(2);
+
+    click(menuButton); run(3);
+    require(menuRequested && moreItem.y>bookmarkItem.y+ImGui::GetFontSize(),"menu rows separated");
+    click(bookmarkItem); run(2);
+    require(bookmark && menuEdits==1 && !menuRequested,"native menu click toggles and closes");
+    click(menuButton); run(3);
+    click(moreItem);run(8);
+    require(submenuOpen,"nested menu opens");
+    click(nestedItem);run(2);
+    require(nestedEdits==1 && !menuRequested,"nested item triggers and closes the menu chain");
 
     notices.Push(nullptr);
     notices.Push("");

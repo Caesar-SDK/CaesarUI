@@ -66,3 +66,10 @@ Windows x64，MSVC 19.43，Release；硬件路径为 NVIDIA GeForce RTX 5070 Ti�
 - 左侧标签水平、垂直居中，统一行高和内边距；分组标题保持靠左。
 - 在同一进程切换日落配色，确认底图和玻璃卡片两处读回像素确实变化。高对比度保留固定配色。截图位于 build/bilingual-validation。
 
+
+### Motion and list polish
+
+- Gallery integration exercises theme and sidebar intermediate and settled states, including reduced motion.
+- Windows Release: all nine CTests pass. Native DX11 smoke coverage includes the Chinese language dropdown, theme motion and Chinese page sweep at 200% DPI (2560×1580).
+
+- Additional light-theme DX11 checks at 200% DPI cover table header hover, slider hold and the Actions popup. Patterns integration also checks nested menu selection and dismissal.

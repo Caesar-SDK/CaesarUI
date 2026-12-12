@@ -28,7 +28,7 @@ float slope(float x,float seed) {
 }
 float4 landscape(V i) : SV_Target {
     if (canvas.z>1.5) return float4(0,0,0,1);
-    float3 base=canvas.z>.5 ? float3(244,246,250)/255. : float3(15,18,25)/255.;
+    float3 base=lerp(float3(15,18,25),float3(244,246,250),saturate(canvas.z))/255.;
     if (rect.z<1 || rect.w<1) return float4(base,1);
     float2 p=(i.pos.xy-rect.xy)/rect.zw;
     float d=sdRound((p-.5)*rect.zw,rect.zw*.5,rect.w*.092);

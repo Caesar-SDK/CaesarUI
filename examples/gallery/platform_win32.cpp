@@ -1,6 +1,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <windowsx.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -35,7 +37,8 @@ struct GPU {
     ComPtr<ID3D11RenderTargetView> output, backdrop;
     ComPtr<ID3D11ShaderResourceView> srv;
     ice_glass::dx11::Renderer fx;
-    int width=0,height=0,backdropMode=-1;
+    int width=0,height=0;
+    float backdropMode=-1;
     ImU32 backdropAccent=0;
     ice_glass::dx11::BackdropRegion region{};
     bool init(HWND window,bool warp,int newW,int newH) {
@@ -76,7 +79,7 @@ struct GPU {
         return SUCCEEDED(swap->ResizeBuffers(0,static_cast<UINT>(w),static_cast<UINT>(h),DXGI_FORMAT_UNKNOWN,0)) &&
             acquire(w,h);
     }
-    template<class List> bool draw(const List& surfaces,int themeMode,ImU32 accent,ice_glass::dx11::BackdropRegion next) {
+    template<class List> bool draw(const List& surfaces,float themeMode,ImU32 accent,ice_glass::dx11::BackdropRegion next) {
         if(themeMode==2) accent=0;
         if(themeMode!=backdropMode || accent!=backdropAccent || next.x!=region.x ||
            next.y!=region.y || next.w!=region.w || next.h!=region.h) {
@@ -170,6 +173,25 @@ bool write_bench(const wchar_t* filename,const GPU& gpu,int page,std::vector<flo
     return out.good();
 }
 using Preview=caesar_gallery::Gallery;
+using caesar_gallery::WindowChrome;
+using caesar_gallery::WindowAction;
+Preview* activeUi=nullptr;
+int captionDown=-1;
+constexpr int captionHits[]={HTMINBUTTON,HTMAXBUTTON,HTCLOSE};
+int caption_at(HWND hwnd,POINT pt) {
+    RECT r{}; GetClientRect(hwnd,&r);
+    const float s=activeUi?activeUi->dpi:float(GetDpiForWindow(hwnd))/96.f;
+    for(int i=0;i<3;++i) {
+        const auto c=WindowChrome::Caption(float(r.right),s,i);
+        if(pt.x>=c.x && pt.x<c.z && pt.y>=c.y && pt.y<c.w) return i;
+    }
+    return -1;
+}
+void caption_action(HWND hwnd,WindowAction action) {
+    const UINT cmd=action==WindowAction::Minimize?SC_MINIMIZE:
+                   action==WindowAction::Maximize?(IsZoomed(hwnd)?SC_RESTORE:SC_MAXIMIZE):SC_CLOSE;
+    PostMessageW(hwnd,WM_SYSCOMMAND,cmd,0);
+}
 constexpr DWORD galleryFlags=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_THICKFRAME|WS_MAXIMIZEBOX;
 float prepare_window(HWND hwnd,int forcedScale) {
     const UINT dpi=GetDpiForWindow(hwnd);
@@ -183,15 +205,53 @@ float prepare_window(HWND hwnd,int forcedScale) {
         const auto maxH=mi.rcWork.bottom-mi.rcWork.top-54;
         scale=std::clamp(std::min({scale,float(maxW)/W,float(maxH)/H}),.75f,3.f);
     }
-    RECT border{0,0,int(std::lround(W*scale)),int(std::lround(H*scale))};
-    AdjustWindowRectExForDpi(&border,galleryFlags,FALSE,0,dpi?dpi:96);
-    const int ww=border.right-border.left,hh=border.bottom-border.top;
+    const int ww=int(std::lround(W*scale)),hh=int(std::lround(H*scale));
     const int x=bounds&&!forcedScale?std::clamp(int(outer.left),int(mi.rcWork.left),std::max(int(mi.rcWork.left),int(mi.rcWork.right)-ww)):outer.left;
     const int y=bounds&&!forcedScale?std::clamp(int(outer.top),int(mi.rcWork.top),std::max(int(mi.rcWork.top),int(mi.rcWork.bottom)-hh)):outer.top;
-    SetWindowPos(hwnd,nullptr,x,y,ww,hh,SWP_NOACTIVATE|SWP_NOZORDER);
+    SetWindowPos(hwnd,nullptr,x,y,ww,hh,SWP_NOACTIVATE|SWP_NOZORDER|SWP_FRAMECHANGED);
     return scale;
 }
 LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
+    if(msg==WM_NCCALCSIZE || msg==WM_NCPAINT) return 0;
+    if(msg==WM_NCACTIVATE) return DefWindowProcW(hwnd,msg,wp,-1);
+    if(msg==WM_NCHITTEST) {
+        POINT pt{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+        ScreenToClient(hwnd,&pt);
+        RECT r{}; GetClientRect(hwnd,&r);
+        if(pt.x<0 || pt.y<0 || pt.x>=r.right || pt.y>=r.bottom) return HTNOWHERE;
+        const UINT dpi=std::max(96u,GetDpiForWindow(hwnd));
+        if(!IsZoomed(hwnd)) {
+            const int pad=GetSystemMetricsForDpi(SM_CXPADDEDBORDER,dpi);
+            const int bx=GetSystemMetricsForDpi(SM_CXSIZEFRAME,dpi)+pad;
+            const int by=GetSystemMetricsForDpi(SM_CYSIZEFRAME,dpi)+pad;
+            const bool left=pt.x<bx, right=pt.x>=r.right-bx, top=pt.y<by,bottom=pt.y>=r.bottom-by;
+            if(top) return left?HTTOPLEFT:right?HTTOPRIGHT:HTTOP;
+            if(bottom) return left?HTBOTTOMLEFT:right?HTBOTTOMRIGHT:HTBOTTOM;
+            if(left||right) return left?HTLEFT:HTRIGHT;
+        }
+        const int caption=caption_at(hwnd,pt);
+        if(caption>=0) return captionHits[caption];
+        if(activeUi && pt.y<activeUi->chrome.dragHeight && !activeUi->chrome.modal &&
+           !activeUi->chrome.is_client(float(pt.x),float(pt.y))) return HTCAPTION;
+        return HTCLIENT;
+    }
+    if(msg==WM_NCLBUTTONDOWN || msg==WM_NCLBUTTONDBLCLK) {
+        for(int i=0;i<3;++i) if(wp==UINT(captionHits[i])) {
+            captionDown=i; SetCapture(hwnd); return 0;
+        }
+    }
+    if((msg==WM_LBUTTONUP || msg==WM_NCLBUTTONUP) && captionDown>=0) {
+        POINT pt{}; GetCursorPos(&pt); ScreenToClient(hwnd,&pt);
+        const int action=captionDown;
+        captionDown=-1;
+        if(GetCapture()==hwnd) ReleaseCapture();
+        if(caption_at(hwnd,pt)==action) caption_action(hwnd,static_cast<WindowAction>(action));
+        return 0;
+    }
+    if(msg==WM_CAPTURECHANGED || msg==WM_CANCELMODE) {
+        captionDown=-1;
+        if(msg==WM_CANCELMODE && GetCapture()==hwnd) ReleaseCapture();
+    }
     if (ImGui::GetCurrentContext() && ImGui_ImplWin32_WndProcHandler(hwnd,msg,wp,lp)) return 1;
     if (msg==WM_SETTINGCHANGE) settingsDirty=true;
     if (msg==WM_DPICHANGED) {
@@ -203,7 +263,13 @@ LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     if (msg==WM_GETMINMAXINFO && !smokeMode) {
         const float s=float(std::max(96u,GetDpiForWindow(hwnd)))/96.f;
         auto* limits=reinterpret_cast<MINMAXINFO*>(lp);
-        limits->ptMinTrackSize={LONG(700*s),LONG(500*s)};
+        DefWindowProcW(hwnd,msg,wp,lp);
+        MONITORINFO mi{sizeof(mi)};
+        if(GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&mi)) {
+            limits->ptMaxPosition={mi.rcWork.left-mi.rcMonitor.left,mi.rcWork.top-mi.rcMonitor.top};
+            limits->ptMaxSize={mi.rcWork.right-mi.rcWork.left,mi.rcWork.bottom-mi.rcWork.top};
+        }
+        limits->ptMinTrackSize={LONG(530*s),LONG(400*s)};
         return 0;
     }
     if (msg==WM_DESTROY) { PostQuitMessage(0); return 0; }
@@ -224,23 +290,40 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR,int) {
     const bool lightSmoke=mode && wcscmp(argv[1],L"--light-smoke")==0;
     const bool warp=mode && wcscmp(argv[1],L"--smoke")==0;
     const bool sliderSmoke=mode && wcscmp(argv[1],L"--slider-smoke")==0;
-    const bool narrow=mode && wcscmp(argv[1],L"--narrow-smoke")==0;
+    const bool narrow=mode && (wcscmp(argv[1],L"--narrow-smoke")==0||wcscmp(argv[1],L"--chrome-narrow-smoke")==0);
     const bool inspector=mode && wcscmp(argv[1],L"--inspector-smoke")==0;
     const bool contrast=mode && wcscmp(argv[1],L"--contrast-smoke")==0;
+    const bool menuSmoke=mode && wcscmp(argv[1],L"--language-menu-smoke")==0;
+    const bool themeSmoke=mode && wcscmp(argv[1],L"--theme-motion-smoke")==0;
+    const bool chromeSmoke=mode && (wcscmp(argv[1],L"--chrome-smoke")==0||wcscmp(argv[1],L"--chrome-light-smoke")==0||
+                                    wcscmp(argv[1],L"--chrome-narrow-smoke")==0);
+    const bool hoverSmoke=mode && (wcscmp(argv[1],L"--light-hover-smoke")==0||wcscmp(argv[1],L"--dark-hover-smoke")==0);
+    const bool clickSmoke=mode && (wcscmp(argv[1],L"--light-click-smoke")==0||wcscmp(argv[1],L"--dark-click-smoke")==0);
+    const bool holdSmoke=mode && (wcscmp(argv[1],L"--light-hold-smoke")==0||wcscmp(argv[1],L"--dark-hold-smoke")==0);
+    const bool controlSmoke=hoverSmoke || clickSmoke || holdSmoke;
+    const bool lightControlSmoke=controlSmoke && wcsncmp(argv[1],L"--light-",8)==0;
+    float x1=0.f,y1=0.f,x2=0.f,y2=0.f;
+    if(controlSmoke) {
+        if(argc!=7) return 10;
+        const int n=swscanf_s(argv[6],L"%f,%f,%f,%f",&x1,&y1,&x2,&y2);
+        if(n!=2 && n!=4) return 10;
+        if(n==2) {x2=x1;y2=y1;}
+    }
     const bool smoke=warp || sliderSmoke || lightSmoke || bench || sweep || zhSmoke || sunsetSmoke || switchSmoke ||
-        narrow || inspector || contrast || (mode && wcscmp(argv[1],L"--gpu-smoke")==0);
+        narrow || inspector || contrast || menuSmoke || themeSmoke || chromeSmoke || controlSmoke || (mode && wcscmp(argv[1],L"--gpu-smoke")==0);
     smokeMode=smoke;
     const int forcedScale=smoke?(argc>=5?std::clamp(_wtoi(argv[4]),75,250):100):0;
     const auto paths=smoke?std::array<std::wstring,2>{argv[2],argv[3]}:std::array<std::wstring,2>{};
     const int benchPage=smoke&&argc>=6?std::clamp(_wtoi(argv[5]),0,int(caesar_gallery::PageCount)-1):0;
 #ifdef CAESARUI_DATA_PAGES
-    if (smoke && argc==7) {
+    if (smoke && !controlSmoke && argc==7) {
         const int scene=_wtoi(argv[6]);
         if (benchPage==caesar_gallery::Data) caesar_gallery::data_detail::view=std::clamp(scene,0,6);
         if (benchPage==caesar_gallery::Charts) caesar_gallery::data_detail::chartView=std::clamp(scene,0,9);
         if (benchPage==caesar_gallery::Performance) caesar_gallery::data_detail::workload=std::clamp(scene,0,7);
     }
 #endif
+    const bool lightChrome=chromeSmoke && wcscmp(argv[1],L"--chrome-light-smoke")==0;
     if (argv) LocalFree(argv);
     const auto fail=[&](const wchar_t* msg){if(!smoke) MessageBoxW(nullptr,msg,L"CaesarUI Component Gallery",MB_ICONERROR); return 1;};
     HICON icon=nullptr;
@@ -257,12 +340,15 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR,int) {
     HWND hwnd=CreateWindowW(wc.lpszClassName,L"CaesarUI  ·  Component Gallery",galleryFlags,mon.rcWork.left+60,mon.rcWork.top+45,
         W,H,nullptr,nullptr,inst,nullptr);
     if (!hwnd) return fail(L"Cannot create preview window.");
+    const DWM_WINDOW_CORNER_PREFERENCE corners=DWMWCP_ROUND;
+    DwmSetWindowAttribute(hwnd,DWMWA_WINDOW_CORNER_PREFERENCE,&corners,sizeof(corners));
+    const COLORREF noBorder=DWMWA_COLOR_NONE;
+    DwmSetWindowAttribute(hwnd,DWMWA_BORDER_COLOR,&noBorder,sizeof(noBorder));
     if (smoke && GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(hwnd))!=DPI_AWARENESS_PER_MONITOR_AWARE)
         return 7;
     const float scale=prepare_window(hwnd,forcedScale);
     if(narrow) {
         RECT r{0,0,LONG(700*scale),LONG(640*scale)};
-        AdjustWindowRectExForDpi(&r,galleryFlags,FALSE,0,GetDpiForWindow(hwnd));
         SetWindowPos(hwnd,nullptr,0,0,r.right-r.left,r.bottom-r.top,SWP_NOMOVE|SWP_NOACTIVATE|SWP_NOZORDER);
     }
     RECT client{}; GetClientRect(hwnd,&client);
@@ -271,6 +357,8 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR,int) {
     ImGui::CreateContext();
     auto& io=ImGui::GetIO(); io.IniFilename=nullptr; io.ConfigFlags|=ImGuiConfigFlags_NavEnableKeyboard;
     Preview ui;
+    ui.chrome.enabled=true;
+    activeUi=&ui;
     using caesar_gallery::language;
     using caesar_gallery::Language;
     constexpr wchar_t prefsPath[]=L"Software\\CaesarUI\\Gallery";
@@ -285,7 +373,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR,int) {
         RegSetValueExW(handle,key,0,REG_DWORD,reinterpret_cast<const BYTE*>(&v),sizeof(v));
         RegCloseKey(handle);
     };
-    if(smoke) language=(zhSmoke||zhSweep)?Language::Chinese:Language::English;
+    if(smoke) language=(zhSmoke||zhSweep||menuSmoke||controlSmoke)?Language::Chinese:Language::English;
     else {
         language=static_cast<Language>(std::min<DWORD>(2,readPref(L"Language",0)));
         ui.themeIndex=int(std::min<DWORD>(4,readPref(L"Theme",1)));
@@ -310,13 +398,13 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR,int) {
         return fail(L"Cannot initialize Dear ImGui.");
     if(!smoke) { ShowWindow(hwnd,SW_SHOWDEFAULT); UpdateWindow(hwnd); }
     BOOL windows_motion=TRUE;
-    if(SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&windows_motion,0)) ui.reduced=!windows_motion;
+    if(!smoke && SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&windows_motion,0)) ui.reduced=!windows_motion;
     if(smoke) ui.select_preview_page(sliderSmoke?8:benchPage);
     Timings timings(gpu.d.Get());
     using Clock=std::chrono::steady_clock;
     std::vector<float> cpu,gpuTimes; cpu.reserve(150);gpuTimes.reserve(150);
     int previousSamples=0;
-    if(lightSmoke) ui.set_light();
+    if(lightSmoke || (controlSmoke && lightControlSmoke) || (chromeSmoke && !narrow && lightChrome)) ui.set_light();
     if(contrast) ui.themeIndex=3;
     if(inspector) ui.inspector=true;
     int rc=0;
@@ -332,7 +420,8 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR,int) {
         if (!smoke && IsIconic(hwnd)) { WaitMessage(); continue; }
         if(dpiDirty) {
             dpiDirty=false;
-            const float next=prepare_window(hwnd,forcedScale);
+            const float next=forcedScale?float(forcedScale)/100.f:
+                std::clamp(float(GetDpiForWindow(hwnd))/96.f,1.f,3.f);
             GetClientRect(hwnd,&client);
             if(!gpu.resize(client.right,client.bottom)) { rc=6; break; }
             if(next!=ui.dpi) {
@@ -351,13 +440,47 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR,int) {
             if (frame==0) io.AddFocusEvent(true);
             const float mx=frame<2?15.f:(sliderSmoke?std::min(530.f,400.f+std::max(0,frame-4)*11.f):466.f);
             const float my=frame<2?18.f:(sliderSmoke?273.f:596.f);
-            io.AddMousePosEvent(mx*ui.dpi,my*ui.dpi);
-            if (frame==3) io.AddMouseButtonEvent(0,true);
-            if (frame==5 && !sliderSmoke) io.AddMouseButtonEvent(0,false);
+            if(controlSmoke) io.AddMousePosEvent((frame<9?x1:x2)*ui.dpi,(frame<9?y1:y2)*ui.dpi);
+            else io.AddMousePosEvent(menuSmoke?io.DisplaySize.x-300*ui.dpi:themeSmoke?io.DisplaySize.x-210*ui.dpi:mx*ui.dpi,
+                                     (menuSmoke||themeSmoke?39.f:my)*ui.dpi);
+            if (frame==3 && !hoverSmoke) io.AddMouseButtonEvent(0,true);
+            if (frame==5 && !sliderSmoke && !hoverSmoke && !holdSmoke) io.AddMouseButtonEvent(0,false);
         }
         if(frame==9 && sunsetSmoke) ui.pick_palette(2);
         if(frame==9 && switchSmoke) {language=Language::Chinese;localizedTitle();}
+        ui.chrome.maximized=IsZoomed(hwnd)!=FALSE;
+        ui.chrome.pressed=captionDown;
+        if(!smoke) {
+            POINT p{}; GetCursorPos(&p);
+            const bool over=WindowFromPoint(p)==hwnd;
+            ScreenToClient(hwnd,&p);
+            ui.chrome.hover=over?caption_at(hwnd,p):-1;
+        } else if(chromeSmoke && frame>7) ui.chrome.hover=1;
         ImGui::NewFrame(); ui.frame(); ImGui::Render();
+        if(ui.chrome.action!=WindowAction::None) {
+            if(!smoke) caption_action(hwnd,ui.chrome.action);
+            ui.chrome.action=WindowAction::None;
+        }
+        if(chromeSmoke && frame==3) {
+            const auto hit=[&](float x,float y) {
+                POINT point{LONG(x),LONG(y)};
+                ClientToScreen(hwnd,&point);
+                return SendMessageW(hwnd,WM_NCHITTEST,0,MAKELPARAM(point.x,point.y));
+            };
+            for(int i=0;i<3;++i) {
+                const auto r=WindowChrome::Caption(io.DisplaySize.x,ui.dpi,i);
+                if(hit((r.x+r.z)*.5f,(r.y+r.w)*.5f)!=captionHits[i]) {rc=11;break;}
+            }
+            bool drag=false;
+            for(int x=int(220*ui.dpi);x<int(io.DisplaySize.x-140*ui.dpi);x+=int(5*ui.dpi))
+                if(hit(float(x),14*ui.dpi)==HTCAPTION) {drag=true;break;}
+            if(rc || !drag || hit(1,1)!=HTTOPLEFT || ui.chrome.count!=6) {rc=11;break;}
+            for(int i=0;i<ui.chrome.count;++i) {
+                const auto r=ui.chrome.controls[i];
+                if(hit((r.x+r.z)*.5f,(r.y+r.w)*.5f)!=HTCLIENT) {rc=12;break;}
+            }
+            if(rc) break;
+        }
         if(!smoke) {
             if(language!=savedLang) { savedLang=language;savePref(L"Language",DWORD(language));localizedTitle(); }
             if(ui.themeIndex!=savedTheme) {savedTheme=ui.themeIndex;savePref(L"Theme",DWORD(savedTheme));}
@@ -369,7 +492,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR,int) {
         for(int n=0;n<dd->CmdListsCount;n++)
             for(const auto& c:dd->CmdLists[n]->CmdBuffer) if(c.ElemCount) ++ui.drawCalls;
         timings.start(gpu.c.Get());
-        if (!gpu.draw(ui.surfaces.lenses,ui.backdrop_mode(),ui.accent(),ui.scene)) { rc=5; break; }
+        if (!gpu.draw(ui.surfaces.lenses,ui.backdrop_mode(),ui.renderedAccent,ui.scene)) { rc=5; break; }
         timings.finish(gpu.c.Get());
         ui.cpuMs=std::chrono::duration<float,std::milli>(Clock::now()-cpuStart).count();
         ui.gpuMs=timings.read;
@@ -391,10 +514,11 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR,int) {
                 break;
             }
         } else if (smoke) {
-            if (frame==2 && !gpu.bmp(paths[0].c_str())) { rc=2; break; }
+            if (frame==(themeSmoke?8:2) && !gpu.bmp(paths[0].c_str())) { rc=2; break; }
             if (frame==(sliderSmoke?14:29)) { if (!gpu.bmp(paths[1].c_str())) rc=3; break; }
         } else if (FAILED(gpu.swap->Present(1,0))) { rc=4; break; }
     }
+    activeUi=nullptr;
     ImGui_ImplDX11_Shutdown(); ImGui_ImplWin32_Shutdown(); ImGui::DestroyContext();
     if (IsWindow(hwnd)) DestroyWindow(hwnd);
     return rc;

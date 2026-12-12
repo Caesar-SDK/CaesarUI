@@ -26,10 +26,10 @@ inline void DrawShowcaseSlider(ice_glass::Theme& theme, float x, float y,
     if (hot || active) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
     const auto pos = Track("slide",value*.01f,still,54,.92f);
     const float speed = Clamp01(std::abs(pos.v)*.64f);
-    const float open = Track("open",active?1.f:0.f,still,24,.64f).x;
+    const float open = Clamp01(Track("open",active?1.f:0.f,still,28,.83f).x);
     const float hover = Motion("hover",hot?1.f:0.f,still);
-    const float rx = (35+3*hover+17*open+4*speed)*s;
-    const float ry = (19+2*hover+10*open-2*speed)*s;
+    const float rx = (35+2*hover+9*open+2*speed)*s;
+    const float ry = (19+hover+4*open-speed)*s;
     const float cx = left+span*Clamp01(pos.x);
     const Lens lens{cx,cy,rx,ry,hc?0.f:Clamp01(pos.x)*(.68f+.47f*Clamp01(open))};
     auto* dl = ImGui::GetWindowDrawList();
@@ -73,11 +73,7 @@ inline void DrawShowcaseSlider(ice_glass::Theme& theme, float x, float y,
     }
     lens.rail(dl,left,right,4*s,Paint(accent),ImGui::GetColorU32(p.border));
     const ImVec2 a{cx-rx,cy-ry}, b{cx+rx,cy+ry};
-    const auto frost = hc ? Color(ImGuiCol_FrameBg) :
-        Fade(Mix(ImVec4(1,1,1,1),accent,.16f),.53f-.36f*Clamp01(open));
-    caesarui::GlassSurface(dl,a,b,ry,Paint(frost),ImGui::GetColorU32(p.border),hover,0,1.35f);
-    dl->AddRectFilled({cx-1.5f*s,cy-11*s},{cx+1.5f*s,cy+11*s},
-                      Paint(hc ? Color(ImGuiCol_Text) : Ink(accent)),1.5f*s);
+    LensThumb(dl,a,b,ry,hover,open);
     FocusRing(a,b,ry);
     ImGui::PopID();
 }

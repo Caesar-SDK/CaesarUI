@@ -4,11 +4,25 @@
 #include <vector>
 
 namespace caesarui {
+namespace popover_detail {
+inline float MenuGap(float s) { return std::round(12*s); }
+inline ImVec2 MenuPadding(float s) { return {12*s,9*s}; }
+inline void PaintPanel() {
+    using namespace instrument_detail;
+    auto* dl=ImGui::GetWindowDrawList();
+    auto* vp=ImGui::GetMainViewport();
+    const auto a=ImGui::GetWindowPos(), size=ImGui::GetWindowSize();
+    dl->PushClipRect(vp->Pos,{vp->Pos.x+vp->Size.x,vp->Pos.y+vp->Size.y},false);
+    GlassSurface(dl,a,{a.x+size.x,a.y+size.y},ImGui::GetStyle().PopupRounding,
+                 Paint(Color(ImGuiCol_PopupBg)),Paint(Color(ImGuiCol_Border)),0,0,1.7f);
+    dl->PopClipRect();
+}
+} // namespace popover_detail
 
 // Place immediately after the trigger. Call ImGui::OpenPopup(id) when the
 // trigger fires, then BeginPopover every frame. End only on a true return.
 // The host supplies the desired outer dimensions in screen pixels.
-inline bool BeginPopover(const char* id, ImVec2 desired={}) {
+inline bool BeginPopover(const char* id, ImVec2 desired={}, ImVec2 padding={-1,-1}) {
     using namespace instrument_detail;
     const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
     const bool open=ImGui::IsPopupOpen(id);
@@ -30,22 +44,127 @@ inline bool BeginPopover(const char* id, ImVec2 desired={}) {
     const float y=std::clamp(up?a.y-gap-height+lift:b.y+gap-lift,lo.y,(std::max)(lo.y,hi.y-height));
     ImGui::SetNextWindowPos({x,y});
     ImGui::SetNextWindowSize({w,height});
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{12*s,12*s});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
+                        {padding.x>=0?padding.x:12*s,padding.y>=0?padding.y:12*s});
     ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize,0);
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*(.45f+.55f*Clamp01(t)));
     const bool visible=ImGui::BeginPopup(id,ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoMove);
     if(!visible) {ImGui::PopStyleVar(3);return false;}
-    auto* dl=ImGui::GetWindowDrawList();
-    const auto pos=ImGui::GetWindowPos(),size=ImGui::GetWindowSize();
-    dl->PushClipRect(vp->Pos,{vp->Pos.x+vp->Size.x,vp->Pos.y+vp->Size.y},false);
-    GlassSurface(dl,pos,{pos.x+size.x,pos.y+size.y},ImGui::GetStyle().PopupRounding,
-                 Paint(Color(ImGuiCol_PopupBg)),Paint(Color(ImGuiCol_Border)),0,0,1.7f);
-    dl->PopClipRect();
+    popover_detail::PaintPanel();
     return true;
 }
 inline void EndPopover() {
     ImGui::EndPopup();
     ImGui::PopStyleVar(3);
+}
+
+// Menu height uses the same line, gap and padding as the native menu rows.
+inline bool BeginMenuPopover(const char* id, int rows, float width=0) {
+    const float s=instrument_detail::Scale();
+    const auto pad=popover_detail::MenuPadding(s);
+    rows=(std::max)(1,rows);
+    const float height=std::ceil(rows*ImGui::GetTextLineHeight()+(rows-1)*popover_detail::MenuGap(s)+2*pad.y);
+    return BeginPopover(id,{width,height},pad);
+}
+
+// Paint behind the native menu row, keeping its keyboard navigation, submenu
+// hover, close-on-select and checkmarks. Intended for popup lists, not menubars.
+namespace popover_detail {
+template<class DrawItem>
+inline bool MenuRow(DrawItem draw, bool enabled, bool selected) {
+    const float s=instrument_detail::Scale();
+    auto* list=ImGui::GetWindowDrawList();
+    ImDrawListSplitter layers;
+    layers.Split(list,2);
+    layers.SetCurrentChannel(list,1);
+    const auto at=ImGui::GetCursorScreenPos();
+    ImGui::SetCursorScreenPos({at.x+7*s,at.y});
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,MenuGap(s)});
+    const ImVec4 clear{0,0,0,0};
+    ImGui::PushStyleColor(ImGuiCol_Header,clear);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered,clear);
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive,clear);
+    ImGui::PushStyleColor(ImGuiCol_NavCursor,clear);
+    const bool result=draw();
+    ImGui::PopStyleColor(4);
+    ImGui::PopStyleVar();
+    const bool childOpen=list!=ImGui::GetWindowDrawList();
+    const bool keys=ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
+    const bool hot=ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByPopup);
+    const auto l=ImGui::GetItemRectMin(), r=ImGui::GetItemRectMax();
+    const ImVec2 a{l.x-10*s,l.y+2*s}, b{r.x+4*s,r.y-2*s};
+    layers.SetCurrentChannel(list,0);
+    if (enabled && (hot || keys || childOpen || selected) && b.x>a.x && b.y>a.y) {
+        list->AddRectFilled(a,b,ImGui::GetColorU32(hot?ImGuiCol_HeaderHovered:ImGuiCol_Header),9*s);
+        if(keys) list->AddRect(a,b,ImGui::GetColorU32(ImGuiCol_NavCursor),9*s,0,1.5f*s);
+    }
+    layers.Merge(list);
+    return result;
+}
+} // namespace popover_detail
+
+inline bool PopoverMenuItem(const char* label, const char* shortcut=nullptr, bool* checked=nullptr, bool enabled=true) {
+    // The native menu normally indicates a check only with a glyph.
+    return popover_detail::MenuRow([&]{
+        return checked?ImGui::MenuItem(label,shortcut,checked,enabled):
+                       ImGui::MenuItem(label,shortcut,false,enabled);
+    },enabled,false);
+}
+inline bool BeginPopoverMenu(const char* label, bool enabled=true) {
+    using namespace instrument_detail;
+    const float s=Scale();
+    // Keep native submenu placement, mouse travel and keyboard navigation.
+    // Suppress only the stock popup box so both levels share one material.
+    ImGui::SetNextWindowSizeConstraints({144*s,0},{FLT_MAX,FLT_MAX});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,popover_detail::MenuPadding(s));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize,0.f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize,0.f);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg,ImVec4(0,0,0,0));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg,ImVec4(0,0,0,0));
+    const bool open=popover_detail::MenuRow([&]{return ImGui::BeginMenu(label,enabled);},enabled,false);
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(3);
+    if(open) popover_detail::PaintPanel();
+    return open;
+}
+
+// Attach after an item. Keep the panel anchored to that item's left edge,
+// rather than wandering with the mouse; the text remains fully opaque.
+inline void GlassItemTooltip(const char* text) {
+    using namespace instrument_detail;
+    const bool focused=ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
+    if(!text || !*text || (!focused && !ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))) return;
+    const float s=Scale(), gap=6*s, px=11*s, py=7*s;
+    const auto a=ImGui::GetItemRectMin(), b=ImGui::GetItemRectMax();
+    const auto* vp=ImGui::GetMainViewport();
+    const ImVec2 lo{vp->WorkPos.x+gap,vp->WorkPos.y+gap};
+    const ImVec2 hi{vp->WorkPos.x+vp->WorkSize.x-gap,vp->WorkPos.y+vp->WorkSize.y-gap};
+    const float width=(std::min)(300*s,hi.x-lo.x-2*px);
+    if(width<=0) return;
+    const ImVec2 extent=ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize(),FLT_MAX,width,text);
+    const ImVec2 size{std::ceil(extent.x+2*px),std::ceil(extent.y+2*py)};
+    const float x=std::clamp(a.x,lo.x,(std::max)(lo.x,hi.x-size.x));
+    const float y=std::clamp(b.y+gap+size.y<=hi.y ? b.y+gap : a.y-gap-size.y,
+                            lo.y,(std::max)(lo.y,hi.y-size.y));
+    ImGui::SetNextWindowPos({std::round(x),std::round(y)});
+    ImGui::SetNextWindowSize(size);
+    ImGui::SetNextWindowBgAlpha(0.f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{px,py});
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize,0.f);
+    if(ImGui::BeginTooltip()) {
+        const auto pos=ImGui::GetWindowPos(), wh=ImGui::GetWindowSize();
+        auto* dl=ImGui::GetWindowDrawList();
+        dl->PushClipRect(vp->Pos,{vp->Pos.x+vp->Size.x,vp->Pos.y+vp->Size.y},false);
+        GlassSurface(dl,pos,{pos.x+wh.x,pos.y+wh.y},10*s,
+            Paint(Fade(Color(ImGuiCol_PopupBg),HighContrast()?1.f:.55f)),
+            Paint(Fade(Color(ImGuiCol_Border),HighContrast()?1.f:.54f)),0.f,0.f,.7f);
+        dl->PopClipRect();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+width);
+        ImGui::TextUnformatted(text);
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+    ImGui::PopStyleVar(2);
 }
 
 struct SearchOptions {
@@ -90,7 +209,9 @@ inline bool SearchableSelect(const char* id, int& selected, std::string& query,
         }
         FocusRing(a,b,h*.5f);
     }
-    const float height=24*s+h*(1+std::clamp(o.visibleRows,1,10))+ImGui::GetStyle().ItemSpacing.y;
+    const float rowGap=std::round(4*s), pitch=h+rowGap;
+    const int visible=std::clamp(o.visibleRows,1,10);
+    const float height=24*s+h+visible*pitch-rowGap+ImGui::GetStyle().ItemSpacing.y;
     if(BeginPopover("options",{(std::max)(width,218*s),height})) {
         const bool appearing=ImGui::IsWindowAppearing();
         if(appearing) ImGui::SetKeyboardFocusHere();
@@ -115,25 +236,38 @@ inline bool SearchableSelect(const char* id, int& selected, std::string& query,
         if(matches) cursor=(cursor+direction+matches)%matches;
         store->SetInt(key,cursor);
         if(ImGui::BeginChild("##matches",{0,0},0,ImGuiWindowFlags_NoBackground)) {
-            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
-            ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign,{.05f,.5f});
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,rowGap});
+            const float rowWidth=(std::max)(1.f,ImGui::GetContentRegionAvail().x);
             if(!matches && o.empty) ImGui::TextDisabled("%s",o.empty);
             if(changed || direction || appearing) {
-                const float first=cursor*h, last=first+h;
+                const float first=cursor*pitch, last=first+h;
                 const float view=ImGui::GetWindowHeight(),start=ImGui::GetScrollY();
                 if(first<start || changed || appearing) ImGui::SetScrollY(first);
                 else if(last>start+view) ImGui::SetScrollY(last-view);
             }
             int picked=submit && matches?indices[cursor]:-1;
             ImGuiListClipper clip;
-            clip.Begin(matches,h);
+            clip.Begin(matches,pitch);
             while(clip.Step()) for(int row=clip.DisplayStart;row<clip.DisplayEnd;row++) {
                 const int i=indices[row];
                 ImGui::PushID(i);
-                if(ImGui::Selectable(items[i],row==cursor,ImGuiSelectableFlags_NoAutoClosePopups,{0,h})) picked=i;
+                if(Target("##result",{rowWidth,h})) picked=i;
+                if(ImGui::IsItemVisible()) {
+                    auto* dl=ImGui::GetWindowDrawList();
+                    const auto l=ImGui::GetItemRectMin(), r=ImGui::GetItemRectMax();
+                    const bool hot=ImGui::IsItemHovered();
+                    const float radius=std::round(10*s);
+                    if(hot || row==cursor || i==selected)
+                        dl->AddRectFilled(l,r,ImGui::GetColorU32(hot?ImGuiCol_HeaderHovered:ImGuiCol_Header),radius);
+                    Label(dl,{l.x+12*s,l.y},{r.x-31*s,r.y},ImGui::GetColorU32(ImGuiCol_Text),items[i],0.f);
+                    if(i==selected && rowWidth>46*s)
+                        Tick(dl,{r.x-16*s,(l.y+r.y)*.5f},s,ImGui::GetColorU32(ImGuiCol_CheckMark));
+                    if(ImGui::IsItemFocused() && ImGui::GetIO().NavVisible)
+                        dl->AddRect({l.x+s,l.y+s},{r.x-s,r.y-s},ImGui::GetColorU32(ImGuiCol_NavCursor),radius,0,1.5f*s);
+                }
                 ImGui::PopID();
             }
-            ImGui::PopStyleVar(2);
+            ImGui::PopStyleVar();
             if(picked>=0) {selected=picked; ImGui::CloseCurrentPopup();}
         }
         ImGui::EndChild();

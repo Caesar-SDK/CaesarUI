@@ -106,13 +106,10 @@ float4 backdrop(V i) : SV_Target {
     float detail=arc+dotMask*.12;
     // Bound the amount of colored light, not the hue. A saturated yellow
     // and a deep blue therefore both leave headroom for foreground labels.
-    if(canvas.z>.5) {
-        float3 pale=.925+.05*ink;
-        return float4(pale-lightField*(.018+.092*(1-ink))-detail*(.075+.19*(1-ink)),1);
-    }
+    float3 pale=.925+.05*ink-lightField*(.018+.092*(1-ink))-detail*(.075+.19*(1-ink));
     float3 c=.039+.037*ink;
     c+=lightField*(.038+.118*ink)+detail*(.135+.275*ink);
-    return float4(c,1);
+    return float4(lerp(c,pale,saturate(canvas.z)),1);
 }
 float sdRound(float2 p,float2 halfSize,float rad) {
     float2 q=abs(p)-(halfSize-rad);
@@ -240,9 +237,9 @@ public:
 
     // Optional procedural Ice artwork; substitute your own SRV in Draw().
     // Pass the same accent to Draw(). Format: 0xAABBGGRR; zero = default iris.
-    // Mode: 0 dark, 1 light, 2 high contrast (flat, no decorative accent).
+    // Mode: 0 dark, 1 light, values in between blend the two; 2 is high contrast.
     HRESULT DrawBackdrop(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target,
-                         UINT width, UINT height, int mode = 0, std::uint32_t accent = 0,
+                         UINT width, UINT height, float mode = 0, std::uint32_t accent = 0,
                          BackdropRegion region = {}) {
         HRESULT hr = Check(ctx, target, width, height);
         if (FAILED(hr)) return hr;
