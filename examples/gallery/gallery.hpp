@@ -1,8 +1,12 @@
 #pragma once
 #include <imgui.h>
+#ifdef _WIN32
 #include <commdlg.h>
-#include "locale.hpp"
 #include <ice_glass/dx11_imgui.hpp>
+#endif
+#include "locale.hpp"
+#include "material_lab.hpp"
+#include "glass_regression.hpp"
 #include <caesarui/design.hpp>
 #include <caesarui/card.hpp>
 #include <caesarui/components.hpp>
@@ -32,7 +36,7 @@
 
 namespace caesar_gallery {
 enum Page { Overview, Foundations, Basic, Inputs, Navigation, Layout, Feedback, Data, Motion, Material,
-            Charts, ThemeEditor, Templates, Performance, Accessibility, DpiLab, Desktop, Playground, PageCount };
+            Charts, ThemeEditor, Templates, Performance, Accessibility, DpiLab, Desktop, Playground, GlassRegression, PageCount };
 struct PageInfo { const char* name; const char* subtitle; const char* tags; };
 inline constexpr PageInfo pages[]={
  {"Overview","UI Component Gallery","start home design overview"},
@@ -44,7 +48,7 @@ inline constexpr PageInfo pages[]={
  {"Feedback","Notifications, progress and deliberate confirmation.","dialog progress notification tooltip toast slide confirm 滑动确认 进度 提示"},
  {"Data Display","Readable layouts for growing data.","table list sort filter virtualization 表格 树形 列表 筛选 排序 日历 时间线 日志 轮播"},
  {"Motion Lab","Move, interrupt and reverse without losing state.","animation physics spring slider"},
- {"Material Lab","Drag the lens over the skyline or move it with the arrow keys.","glass refraction acrylic frosted material card"},
+ {"Material Lab","Compare surfaces, edit inherited values and copy C++ settings.","glass refraction acrylic frosted material card"},
  {"Charts","Small, readable data views.","charts line bar sparkline"},
  {"Theme Editor","Try another color and density without rebuilding.","theme light dark accent density"},
  {"Templates","Working layouts built from the shared primitives.","settings dashboard remote desktop devices sample"},
@@ -53,10 +57,11 @@ inline constexpr PageInfo pages[]={
  {"DPI Lab","Look at type, strokes and pixels separately.","dpi 4k scale fonts resolution"},
  {"Desktop","Use native controls when the platform does it better.","desktop window file picker shortcut about diagnostics"},
  {"Playground","Compose a small component without new drawing code.","playground compose variable live add switch input action"},
+ {"Glass Regression","One material, four real layouts. Change the wall and content independently.","glass verification backdrop layering footer queue lyric regression 玻璃 回归 底栏 队列 歌词 折射"},
 };
 static_assert(std::size(pages)==PageCount);
-inline constexpr const char* namesZh[]={"总览","设计基础","基础控件","表单输入","导航","布局","提示与反馈","数据展示","动效实验室","材质实验室","图表","主题编辑","页面模板","性能测试","无障碍","高清显示","桌面工具","自由组合"};
-inline constexpr const char* captionsZh[]={"先看看常用控件和玻璃效果。","查看配色、字体和界面间距。","对比按钮样式，试用异步操作、组合按钮和筛选标签。","编辑表单、切换开关，滚动选择日期与时间。","在标签页、菜单和树形列表中切换。","试用卡片、手风琴和可拖动分栏。","查看轻提示、确认框和进度反馈。","排序、筛选和编辑数据。","试试回弹、中途反向和不同速度。","拖动镜片或按方向键移动，观察山脊和水面的折射。","查看常用图表和实时曲线。","切换明暗主题，调整强调色和界面密度。","在模拟工作区里试用设备、文件和通知管理。","用大量控件和数据检查运行开销。","检查键盘操作、高对比度和减少动效。","检查字体、细线和实际像素。","试用原生文件选择框和快捷键。","用现有控件拼一张自己的设置卡片。"};
+inline constexpr const char* namesZh[]={"总览","设计基础","基础控件","表单输入","导航","布局","提示与反馈","数据展示","动效实验室","材质实验室","图表","主题编辑","页面模板","性能测试","无障碍","高清显示","桌面工具","自由组合","玻璃回归"};
+inline constexpr const char* captionsZh[]={"先看看常用控件和玻璃效果。","查看配色、字体和界面间距。","对比按钮样式，试用异步操作、组合按钮和筛选标签。","编辑表单、切换开关，滚动选择日期与时间。","在标签页、菜单和树形列表中切换。","试用卡片、手风琴和可拖动分栏。","查看轻提示、确认框和进度反馈。","排序、筛选和编辑数据。","试试回弹、中途反向和不同速度。","在同一个按钮和卡片上对比材质，调整继承参数并复制 C++ 配置。","查看常用图表和实时曲线。","切换明暗主题，调整强调色和界面密度。","在模拟工作区里试用设备、文件和通知管理。","用大量控件和数据检查运行开销。","检查键盘操作、高对比度和减少动效。","检查字体、细线和实际像素。","试用原生文件选择框和快捷键。","用现有控件拼一张自己的设置卡片。","用同一套材质对照四种场景，分别更换壁纸与内容。"};
 inline const char* page_name(int k) { return tr(pages[k].name,namesZh[k]); }
 inline const char* page_caption(int k) { return tr(pages[k].subtitle,captionsZh[k]); }
 
@@ -94,9 +99,19 @@ struct WindowChrome {
 };
 struct Gallery {
     WindowChrome chrome;
-    float dpi=1,cardRadius=24,cardOpacity=1.f,motionSpeed=1.f,progress=.45f,blend=.65f;
-    float bend=23.f, gloss=1.f;
+    float dpi=1,motionSpeed=1.f,progress=.45f,blend=.65f;
+#ifdef _WIN32
     ice_glass::dx11::BackdropRegion scene{};
+#else
+    struct SceneRegion { float x=0,y=0,w=0,h=0; } scene;
+    std::string pickedName;
+    bool pickFile=false;
+    ImVec4 platformSliderRect{},platformLensRect{},platformSegmentRect{};
+    static ImVec4 itemRect(){
+        const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+        return {a.x,a.y,b.x,b.y};
+    }
+#endif
     float cpuMs=-1,gpuMs=-1;
     int drawCalls=0,vertices=0;
     bool reduced=false, inspector=false, side=true, optics=true;
@@ -113,10 +128,10 @@ struct Gallery {
     double resetConfirm=0;
     ImVec2 orb{.60f,.47f};
     bool checks=true,en=true,sticky=false,showPermission=true;
-    bool systemDark=true, showMetrics=false;
+    bool systemDark=true, systemContrast=false, showMetrics=false;
     int resultIndex=0,location=1;
     std::string locationQuery;
-    int page=Overview,itemTab=0,select=0,step=2,materialIndex=3;
+    int page=Overview,itemTab=0,select=0,step=2;
     int themeIndex=1,densityIndex=1;
     std::array<bool,PageCount> favorites{};
     std::string query,name,password,host,playName;
@@ -143,7 +158,12 @@ struct Gallery {
     ImVector<ImWchar> common, display, large;
     caesarui::Design design;
     ice_glass::Theme effects;
-    ice_glass::dx11::Batch surfaces;
+    caesarui::GlassSurfaces componentGlass;
+    MaterialLab lab;
+    ImVec2 preferencesTrigger{};
+    ImVec4 reelPreviewRect{},segmentPreviewRect{};
+    bool preferencesVisible=false;
+    glass_regression::Fixture glassFixture;
     ice_glass::Spring motion;
     ImVec2 drag{.53f,.56f};
     bool motionOn=false;
@@ -179,6 +199,29 @@ struct Gallery {
         c.AddText("液态玻璃清晰文字组件展厅");
         common.clear(); display.clear(); large.clear();
         a.BuildRanges(&common); b.BuildRanges(&display); c.BuildRanges(&large);
+#ifndef _WIN32
+        const auto androidFont=[&](const char* path,float units,const ImVector<ImWchar>& ranges){
+            ImFontConfig cfg;cfg.SizePixels=std::round(s(units));cfg.OversampleH=1;cfg.OversampleV=1;
+            // Some Android images expose only regular/variable Roboto.
+            auto* face=io.Fonts->AddFontFromFileTTF(path,cfg.SizePixels,&cfg,ranges.Data);
+            if(!face)face=io.Fonts->AddFontFromFileTTF("/system/fonts/Roboto-Regular.ttf",cfg.SizePixels,&cfg,ranges.Data);
+            if(!face)face=io.Fonts->AddFontDefault(&cfg);
+            if(face){
+                cfg.MergeMode=true;cfg.FontNo=2;
+                io.Fonts->AddFontFromFileTTF("/system/fonts/NotoSansCJK-Regular.ttc",cfg.SizePixels,&cfg,ranges.Data);
+                return face;
+            }
+            return io.Fonts->AddFontDefault(&cfg);
+        };
+        const char* regular="/system/fonts/Roboto-Regular.ttf";
+        const char* bold="/system/fonts/Roboto-Bold.ttf";
+        caption=androidFont(regular,15,display);
+        body=androidFont(regular,16,common);
+        strong=androidFont(bold,17,display);
+        heading=androidFont(bold,24,display);
+        hero=androidFont(bold,52,large);
+        mono=androidFont(regular,14,large);
+#else
         char windows[MAX_PATH]{};
         GetWindowsDirectoryA(windows,MAX_PATH);
         const std::string dir=std::string(windows)+"/Fonts/";
@@ -214,6 +257,7 @@ struct Gallery {
         heading=font("seguisb.ttf",24,display,true);
         hero=font("segoeuib.ttf",52,large,true);
         mono=font("consola.ttf",14,large);
+#endif
         io.FontDefault=body;
     }
     void set_notice(const char* value) { notices.Push(value,caesarui::Severity::Success); }
@@ -225,20 +269,19 @@ struct Gallery {
     void title(const char* str) { ImGui::PushFont(heading); ImGui::TextUnformatted(str); ImGui::PopFont(); }
     void note(const char* str) { ImGui::PushFont(caption); p_text(str); ImGui::PopFont(); }
     void gap(float n=8) { ImGui::Dummy({0,s(n)}); }
-    caesarui::CardOptions options(caesarui::CardMaterial m) const {
-        return {.material=m,.dpi=dpi,.radius=cardRadius,.light=is_light(),.reduced=caesarui::ReducedMotion(),
-                .opacity=cardOpacity,.gloss=gloss,.refraction=m==caesarui::CardMaterial::Liquid?bend:-1.f};
+    caesarui::SurfaceStyle preview_style(caesarui::GlassBackdrop source=caesarui::GlassBackdrop::Content){
+        return MaterialLab::make(lab.material,lab.local,source);
     }
-    ImVec2 feature(float width,float h,caesarui::CardMaterial mat) {
+    ImVec2 feature(float width,float h) {
         const auto a=ImGui::GetCursorScreenPos(), b=ImVec2{a.x+width,a.y+s(h)};
         ImGui::Dummy({width,s(h)});
-        caesarui::draw_card(effects,a,b,options(mat));
+        caesarui::draw_card(componentGlass,a,b,MaterialLab::make(lab.material,lab.local,caesarui::GlassBackdrop::Wallpaper),lab.radius);
         return a;
     }
     static caesarui::Icon page_icon(int index) {
         using enum caesarui::Icon;
         static constexpr caesarui::Icon icons[]={Grid,Layers,Pointer,Toggle,Compass,caesarui::Icon::Layout,
-            Bell,Table,Activity,Droplet,Chart,Palette,Panels,Gauge,caesarui::Icon::Accessibility,Monitor,Terminal,Blocks};
+            Bell,Table,Activity,Droplet,Chart,Palette,Panels,Gauge,caesarui::Icon::Accessibility,Monitor,Terminal,Blocks,Layers};
         static_assert(std::size(icons)==PageCount);
         return icons[index];
     }
@@ -258,7 +301,18 @@ struct Gallery {
             const float t=component_detail::Motion("light",hot?1.f:0.f,ReducedMotion());
             const float mark=component_detail::Motion("selection",active?1.f:0.f,ReducedMotion(),24.f);
             if(t>0) dl->AddRectFilled(a,{a.x+width,a.y+h},alpha(c.hover,unsigned(t*140)),s(10));
-            if(mark>0) dl->AddRectFilled(a,{a.x+width,a.y+h},alpha(c.selection,unsigned(mark*255.f)),s(10));
+            if(mark>0) {
+                // The selection owns its ink/background pair. An accent fill
+                // would make the active label disappear on a solid surface.
+                MaterialLab::Table selected;
+                auto& paint=MaterialLab::paint(selected,lab.material);
+                paint.fill=SurfaceColor::Fixed(c.selection);
+                const auto tile=MaterialLab::make(lab.material,selected,GlassBackdrop::Content);
+                ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*mark);
+                componentGlass.Paint(a,{a.x+width,a.y+h},10.f,tile);
+                dl->AddRectFilled(a,{a.x+width,a.y+h},alpha(c.selection,unsigned(95*mark)),s(10));
+                ImGui::PopStyleVar();
+            }
             if(ImGui::IsItemFocused() && ImGui::GetIO().NavVisible)
                 dl->AddRect({a.x+dpi,a.y+dpi},{a.x+width-dpi,a.y+h-dpi},c.focus,s(10),0,s(1.5f));
             if(active && HighContrast()) dl->AddRect(a,{a.x+width,a.y+h},c.focus,s(10),0,s(2));
@@ -284,7 +338,7 @@ struct Gallery {
         for(int i=Basic;i<=Data;i++) row(i);
         row(Charts);row(Templates);
         group(tr("Studio","实验室"));
-        row(Material);row(Motion);row(ThemeEditor);row(Playground);
+        row(Material);row(GlassRegression);row(Motion);row(ThemeEditor);row(Playground);
         group(tr("Tools","工具"));
         row(Performance);row(Accessibility);row(DpiLab);row(Desktop);
         ImGui::PopStyleVar();
@@ -325,13 +379,11 @@ struct Gallery {
             const ImVec2 span{w-left-size-s(18),s(h-36)-size};
             const ImVec2 o{a.x+left+orb.x*span.x,a.y+s(18)+orb.y*span.y};
             set_pos(o.x,o.y);
-            auto glass=options(static_cast<CardMaterial>(materialIndex));
-            glass.radius=size/(2*dpi);
-            glass.frost=materialIndex==3?.025f:-1.f;
-            glass.elevation=18;
-            glass.light=false;
             ImGui::PushStyleColor(ImGuiCol_ChildBg,IM_COL32(25,33,56,255));
-            interactive_card(effects,"##crystal",{size,size},glass);
+            interactive_card(componentGlass,"##crystal",{size,size},preview_style(GlassBackdrop::Wallpaper),size/(2*dpi));
+#ifndef _WIN32
+            platformLensRect=itemRect();
+#endif
             move_lens(orb,span);
             if(!ImGui::IsItemActive() && ImGui::IsItemHovered(ImGuiHoveredFlags_Stationary|ImGuiHoveredFlags_DelayNormal)) {
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,xy(12,8));
@@ -348,11 +400,8 @@ struct Gallery {
         set_pos(origin,a.y+s(175));
         const float bh=s(44),bw=s(162);
         const auto p=ImGui::GetCursorScreenPos();
-        auto glass=options(CardMaterial::Liquid);
-        glass.light=false; glass.radius=22;glass.opacity=1;
-        glass.tint=IM_COL32(204,223,255,37);
         ImGui::PushStyleColor(ImGuiCol_ChildBg,IM_COL32(25,33,56,255));
-        if(interactive_card(effects,"##explore",{bw,bh},glass)) page=Material;
+        if(interactive_card(componentGlass,"##explore",{bw,bh},preview_style(GlassBackdrop::Wallpaper),22)) page=Material;
         ImGui::PopStyleColor();
         const bool over=ImGui::IsItemHovered();
         const float t=component_detail::Motion("go",over?1.f:0.f,ReducedMotion());
@@ -364,7 +413,7 @@ struct Gallery {
             {x+size.x+s(19+2*t),p.y+bh*.5f},s(18),white);
         ImGui::SameLine(0,s(10));
         const auto mp=ImGui::GetCursorScreenPos();
-        if(!wide) ImGui::GetWindowDrawList()->AddRectFilled(mp,{mp.x+s(126),mp.y+bh},IM_COL32(10,21,45,154),bh*.5f);
+        componentGlass.Paint(mp,{mp.x+s(126),mp.y+bh},22,preview_style(GlassBackdrop::Wallpaper),{.base=ImVec4(.06f,.09f,.17f,1.f)});
         if(ImGui::InvisibleButton("##motion",{s(126),bh},ImGuiButtonFlags_EnableNav)) page=Motion;
         if(ImGui::IsItemHovered()) ImGui::GetWindowDrawList()->AddRectFilled(mp,{mp.x+s(126),mp.y+bh},alpha(white,29),bh*.5f);
         DrawIcon(ImGui::GetWindowDrawList(),Icon::Activity,{mp.x+s(19),mp.y+bh*.5f},s(18),white);
@@ -380,7 +429,12 @@ struct Gallery {
         draw_text(heading,{top.x+s(2),top.y+s(18)},c.text,tr("Interactive components","交互组件"));
         const char* hint=tr("Try the controls or open a collection","可直接操作，也可点击标题查看更多");
         const float tw=caption->CalcTextSizeA(caption->FontSize,FLT_MAX,0,hint).x;
-        if(w>tw+s(300)) draw_text(caption,{top.x+w-tw-s(3),top.y+s(26)},c.secondary,hint);
+        if(w>s(505)){
+            const float picker=std::min(s(505),w-s(225));
+            set_pos(top.x+w-picker,top.y+s(10));
+            choose_material(picker);
+        }else if(w>tw+s(190))draw_text(caption,{top.x+w-tw-s(3),top.y+s(26)},c.secondary,hint);
+        MaterialScope samples(componentGlass,preview_style());
         const auto start=ImVec2{top.x,top.y+s(61)};
         const ResponsiveGrid grid(w,s(262),3,s(14));
         const float cell=grid.cellWidth,height=s(160);
@@ -392,9 +446,7 @@ struct Gallery {
             const ImVec2 a=grid.Position(start,k,height);
             const ImVec2 b{a.x+cell,a.y+height};
             const float mid=a.x+cell*.5f,cy=a.y+s(63),cw=std::min(cell-s(46),s(254));
-            auto card=options(CardMaterial::Solid);
-            card.opacity=1;card.radius=design.metrics.cardRadius/dpi;card.elevation=is_light()?10.f:0.f;
-            draw_card(effects,a,b,card);
+            draw_card(componentGlass,a,b,preview_style(),design.metrics.cardRadius/dpi);
             const auto center=[&](float width,float ht){set_pos(mid-width*.5f,cy-ht*.5f);};
             const float ch=ImGui::GetFrameHeight();
             center(cw,ch);
@@ -409,7 +461,10 @@ struct Gallery {
             }
             case 1: {
                 const char* list[]={tr("Day","日"),tr("Week","周"),tr("Month","月")};
-                Segmented("period",demoTab,list,3,cw);break;
+                Segmented("period",demoTab,list,3,cw);
+                const auto railMin=ImGui::GetItemRectMin(),railMax=ImGui::GetItemRectMax();
+                segmentPreviewRect={railMin.x,railMin.y,railMax.x,railMax.y};
+                break;
             }
             case 2:
                 center(s(120),s(32));
@@ -475,7 +530,7 @@ struct Gallery {
         const auto& m=design.metrics;
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{m.cardPadding,m.cardPadding});
         ImGui::PushStyleColor(ImGuiCol_Border,design.colors.divider);
-        const bool visible=ImGui::BeginChild(id,{0,0},ImGuiChildFlags_AutoResizeY|ImGuiChildFlags_Borders|
+        const bool visible=caesarui::BeginMaterialChild(id,{0,0},ImGuiChildFlags_AutoResizeY|ImGuiChildFlags_Borders|
             ImGuiChildFlags_AlwaysAutoResize,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
         ImGui::PopStyleColor();
         ImGui::PopStyleVar();
@@ -628,14 +683,18 @@ struct Gallery {
             if(!showPermission && Button(ui_label("Restore tab","恢复标签").c_str())) showPermission=true;
             gap();
             if(Button(ui_label("Actions","更多操作").c_str())) ImGui::OpenPopup("navigation-actions");
-            if(BeginMenuPopover("navigation-actions",2,s(222))) {
+            const auto overlay=MaterialLab::make(lab.material,lab.local,GlassBackdrop::Content);
+            if(BeginMenuPopover("navigation-actions",2,s(222),componentGlass,overlay)) {
                 if(PopoverMenuItem(tr("Add bookmark","添加收藏"),nullptr,&sticky)) set_notice(tr("Bookmark changed","收藏已更新"));
                 if(BeginPopoverMenu(ui_label("More","更多").c_str())) {if(PopoverMenuItem(tr("Copy label","复制名称"))) ImGui::SetClipboardText("CaesarUI"); ImGui::EndMenu();}
                 EndPopover();
             }
             ImGui::SameLine();
             if(Button(tr("Preferences","偏好设置"),{.variant=ButtonVariant::Secondary})) ImGui::OpenPopup("quick-settings");
-            if(BeginPopover("quick-settings",xy(274,160))) {
+            const auto a=ImGui::GetItemRectMin(), b=ImGui::GetItemRectMax();
+            preferencesTrigger={(a.x+b.x)*.5f,(a.y+b.y)*.5f};
+            if(BeginPopover("quick-settings",xy(274,160),{-1,-1},componentGlass,overlay)) {
+                preferencesVisible=true;
                 Switch(ui_label("Reduce motion","减少动效").c_str(),reduced,HighContrast());
                 Switch(ui_label("Show diagnostics","显示性能信息").c_str(),showMetrics);
                 if(Button(tr("Done","完成"),{.variant=ButtonVariant::Primary,.fullWidth=true})) ImGui::CloseCurrentPopup();
@@ -651,12 +710,12 @@ struct Gallery {
         });
     }
     void layout_page(float w) {
-        const auto a=feature(w,112,caesarui::CardMaterial::Liquid);
+        const auto a=feature(w,112);
         draw_text(strong,{a.x+s(22),a.y+s(23)},design.colors.text,tr("Interactive surface","交互表面"));
         draw_text(body,{a.x+s(22),a.y+s(59)},design.colors.secondary,tr("Move the pointer along the edge.","沿着卡片边缘移动鼠标，观察高光。"));
         gap(4);
         const char* questions[]={tr("How does refraction work?","哪些内容会被折射？"),tr("How is text kept sharp?","文字如何保持清晰？"),tr("What if motion is reduced?","减少动效后会怎样？")};
-        const char* answers[]={tr("Each lens samples the original scene. Overlapping cards share the same backdrop.","每个镜片都采样原始背景，重叠的卡片共享同一张底图。"),
+        const char* answers[]={tr("This card samples the original scene. Popovers sample the content already below them.","这张卡片采样原始背景；弹层采样已经绘制在下方的内容。"),
             tr("Text and icons are painted at screen resolution after the glass pass.","先渲染玻璃，再按屏幕实际像素绘制文字与图标。"),
             tr("The controls keep their final state without spring travel or pointer highlights.","控件直接显示最终状态，关闭回弹和随指针移动的反光。")};
         for(int i=0;i<3;i++) caesarui::Accordion(questions[i],expanded[i],answers[i],w);
@@ -707,7 +766,7 @@ struct Gallery {
             field_caption(tr("Upload","上传"),progress*100,span,"%");
             Slider("progress",progress,0,1,span);
             ImGui::SameLine(0,s(20)); CircularProgress(progress);
-            ImGui::ProgressBar(progress,{span,s(8)},"");
+            LinearProgress(progress,{span,s(8)});
         });
     }
     void motion_page(float w) {
@@ -734,77 +793,429 @@ struct Gallery {
             ImGui::Dummy({span,s(56)});
         });
     }
-    const char* material_name(int index) const {
-        const char* list[]={tr("Solid","实色"),tr("Translucent","半透明"),tr("Frosted","磨砂玻璃"),
-                            tr("Liquid","液态玻璃"),tr("Acrylic","亚克力"),tr("Elevated","悬浮面板")};
-        return list[index];
+    void choose_material(float w){
+        const char* names[4]{};
+        for(int i=0;i<4;++i)names[i]=MaterialLab::name(i);
+        if(w>s(470)) caesarui::Segmented("edit-material",lab.material,names,4,w);
+        else caesarui::Select("edit-material",lab.material,names,4,w);
     }
-    void reset_material() {
-        cardRadius=24;cardOpacity=1;materialIndex=3;optics=true;bend=23;gloss=1;
-        drag={.53f,.56f};orb={.60f,.47f};
-    }
-    void material_select(float width) {
-        const char* list[6]{};
-        for(int i=0;i<6;++i) list[i]=material_name(i);
-        if(width>=s(590)) caesarui::Segmented("material",materialIndex,list,6,width);
-        else caesarui::Select("material",materialIndex,list,6,width);
-    }
-    void material_fields(float width,bool split) {
-        const bool table=split && ImGui::BeginTable("optics",2,ImGuiTableFlags_SizingStretchSame|ImGuiTableFlags_NoPadOuterX,{width,0});
-        const char* labels[]={tr("Corner radius","圆角半径"),tr("Opacity","不透明度"),tr("Refraction","边缘折射"),tr("Gloss","光泽度")};
-        float* values[]={&cardRadius,&cardOpacity,&bend,&gloss};
-        const float lo[]={0,.10f,0,0},hi[]={54,1,42,2};
-        for(int i=0;i<4;i++) {
-            if(table) ImGui::TableNextColumn();
-            const float cell=table?ImGui::GetContentRegionAvail().x:width;
-            ImGui::PushID(i);
-            ImGui::BeginGroup();
-            const bool unavailable=(i==2 && (!optics || materialIndex!=3 || caesarui::ReducedMotion())) ||
-                (i==3 && (materialIndex==0 || caesarui::HighContrast()));
-            ImGui::BeginDisabled(unavailable);
-            field_caption(labels[i],*values[i]*(i%2?100.f:1.f),cell,i%2?"%":" dp");
-            caesarui::Slider("value",*values[i],lo[i],hi[i],cell);
-            ImGui::EndDisabled();
-            ImGui::EndGroup();
-            ImGui::PopID();
+    void lab_color(bool border,float width) {
+        using namespace caesarui;
+        using C=SurfaceColor;
+        const int k=lab.material;
+        auto& target=MaterialLab::paint(lab.target?lab.local:lab.app,k);
+        auto& field=border?target.border:target.fill;
+        auto resolved=Resolve(lab.style(k,lab.target!=0),&lab.app);
+        auto tint=border?resolved.border:resolved.fill;
+        auto color=tint.Get(ImGui::GetStyleColorVec4(ImGuiCol_ChildBg));
+        ImGui::PushID(border?"stroke-color":"fill-color");
+        const char* names[]={tr("Inherit","继承"),tr("Component","组件色"),tr("Accent","主题色"),tr("Border","边框色"),tr("Custom","自选")};
+        int index=field?int(field->role)+1:0;
+        const float swatch=ImGui::GetFrameHeight(),sp=ImGui::GetStyle().ItemSpacing.x;
+        ImGui::AlignTextToFramePadding();ImGui::TextUnformatted(border?tr("Edge","边框"):tr("Fill","填充"));
+        ImGui::SameLine(0,sp);
+        if(Select("color",index,names,5,std::max(s(76),width-swatch-2*sp-s(36)))){
+            if(index==0)field.reset();
+            else if(index==4)field=C::Fixed(ImGui::ColorConvertFloat4ToU32(color));
+            else field=C{C::Role(index-1)};
         }
-        if(table) ImGui::EndTable();
+        ImGui::SameLine(0,sp);
+        if(ImGui::ColorEdit4("##rgba",&color.x,ImGuiColorEditFlags_NoInputs|ImGuiColorEditFlags_AlphaBar))
+            field=C::Fixed(ImGui::ColorConvertFloat4ToU32(color));
+        ImGui::PopID();
+    }
+    void lab_fields(float w,bool compact=false){
+        using namespace caesarui;
+        const int k=lab.material;
+        const bool desktop=lab.view==3 && page==Material;
+        const auto resolved=Resolve(lab.style(k,lab.target!=0),&lab.app);
+        auto& table=lab.target?lab.local:lab.app;
+        // Use the same thumb painter as Overview, but do not let the values
+        // being edited hide or recolor the very handles used to edit them.
+        auto sliderFrame=componentGlass;
+        sliderFrame.materials=nullptr;
+        MaterialTable sliderDefaults;
+        const auto sliderStyle=MaterialLab::make(k,sliderDefaults,GlassBackdrop::Content);
+        const auto drawSlider=[&](const char* id,float& value,float min,float max,float width){
+            MaterialScope overviewThumb(sliderFrame,sliderStyle,SurfacePart::Thumb);
+            return Slider(id,value,min,max,width);
+        };
+        const auto& c=design.colors;
+        const int columns=w>=s(890)?4:w>=s(452)?2:1;
+        const float gapX=s(20),cell=(w-gapX*(columns-1))/columns;
+        int index=0;
+        const auto origin=ImGui::GetCursorScreenPos();
+        const float rowH=s(77);
+        for(int i=0;i<(k==3?2:8);++i){
+            const auto& f=MaterialLab::fields[i];
+            if(desktop && (i==2||i==4||i>=6))continue;
+            auto& patch=f.at(table,k);
+            const bool hasApp=f.at(lab.app,k).has_value();
+            float v=resolved.*f.resolved;
+            const float x=origin.x+(index%columns)*(cell+gapX),y=origin.y+(index/columns)*rowH;
+            ImGui::PushID(i);
+            const char* tag=lab.target&&patch?tr("Local","局部"):hasApp?tr("App","应用"):tr("Preset","预设");
+            draw_text(body,{x,y+s(4)},c.text,tr(f.en,f.zh));
+            if(cell>s(207) || zh()){
+                const float tagX=x+cell-s(101)-caption->CalcTextSizeA(caption->FontSize,FLT_MAX,0,tag).x;
+                if(tagX>x+ImGui::CalcTextSize(tr(f.en,f.zh)).x+s(4))
+                    draw_text(caption,{tagX,y+s(5)},patch?c.link:c.secondary,tag);
+            }
+            set_pos(x+cell-s(93),y);
+            ImGui::SetNextItemWidth(s(65));
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,xy(7,4));
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding,s(7));
+            if(ImGui::InputFloat("##number",&v,0,0,"%.2f") && std::isfinite(v))patch=std::clamp(v,f.low,f.high);
+            ImGui::PopStyleVar(2);
+            set_pos(x+cell-s(24),y);
+            ImGui::BeginDisabled(!patch);
+            if(IconButton("clear",Icon::Refresh,tr("Clear override","清除此项覆盖"),false,s(24)))patch.reset();
+            ImGui::EndDisabled();
+            set_pos(x,y+s(25));
+            if(drawSlider("slider",v,f.low,f.high,cell))patch=v;
+            ImGui::PopID();
+            ++index;
+        }
+        set_pos(origin.x,origin.y);
+        ImGui::Dummy({w,rowH*((index+columns-1)/columns)-s(5)});
+        const bool wide=w>s(538);
+        const float span=wide?(w-s(20))*.5f:w;
+        lab_color(false,span);
+        if(wide) ImGui::SameLine(0,s(20));
+        lab_color(true,span);
+        if(!compact && lab.view==4){
+            if(Button(tr("Copy compound C++","复制复合控件 C++"),{.variant=ButtonVariant::Outline,.size=Size::Small})){
+                ImGui::SetClipboardText(lab.code(2).c_str());set_notice(tr("C++ copied","已复制 C++"));
+            }
+            if(w>s(670))ImGui::SameLine(0,s(16));
+        }
+        if(!compact && lab.view!=4){
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text("%s  %.0f dp",tr("Card radius","卡片圆角"),lab.radius);
+            if(w>s(435)) ImGui::SameLine(0,s(15));
+            drawSlider("##radius",lab.radius,0,52,std::min(s(290),ImGui::GetContentRegionAvail().x));
+            if(w>s(680))ImGui::SameLine(0,s(24));
+            if(Button(tr("Copy resolved C++","复制最终参数 C++"),{.variant=ButtonVariant::Outline,.size=Size::Small})){
+                ImGui::SetClipboardText(lab.code(2).c_str());
+                set_notice(tr("Resolved C++ copied","已复制最终参数"));
+            }
+        }
+        if(Button(lab.target?tr("Clear local","清空局部覆盖"):tr("Reset material","重置该材质"),
+            {.variant=ButtonVariant::Secondary,.size=Size::Small})){
+            if(k==3)table.solid={}; else MaterialLab::glass(table,k)={};
+        }
+        if(w>s(390)) ImGui::SameLine();
+        if(Button(tr("Reset all overrides","重置全部覆盖"),{.variant=ButtonVariant::Ghost,.size=Size::Small})){
+            lab.app={};lab.local={};
+        }
+        if(compact)return;
+        gap(1);
+        ImGui::Separator();
+        gap(1);
+        const char* outputs[]={tr("App overrides","应用覆盖"),tr("Component call","组件调用"),tr("Resolved values","最终参数")};
+        Select("output",lab.copyMode,outputs,3,std::min(s(220),w));
+        if(w>s(382))ImGui::SameLine();
+        if(Button(tr("Copy C++","复制 C++"),{.variant=ButtonVariant::Primary})){
+            ImGui::SetClipboardText(lab.code().c_str());set_notice(tr("C++ copied","已复制 C++"));
+        }
+        if(lab.copyMode==2) {
+            if(w>s(628)) ImGui::SameLine(0,s(18));
+            Checkbox(tr("Freeze theme colors","固定主题色值"),lab.freezeColor);
+        }
+        const auto code=lab.code();
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,xy(16,12));
+        if(ImGui::BeginChild("##code",{w,s(145)},ImGuiChildFlags_Borders,ImGuiWindowFlags_HorizontalScrollbar)){
+            ImGui::PushFont(mono);
+            ImGui::TextUnformatted(code.c_str());
+            ImGui::PopFont();
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+    }
+    void lab_target(float w){
+        const char* scopes[]={tr("Application","应用级"),tr("Component","局部覆盖")};
+        caesarui::Segmented("scope",lab.target,scopes,2,w);
+    }
+    void lab_art(ImVec2 a,float w,float h){
+        using namespace caesarui;
+        const bool day=is_light();
+        auto* dl=ImGui::GetWindowDrawList();
+        const ImVec2 b{a.x+w,a.y+h};
+        const float r=s(16);
+        const ImU32 top=day?IM_COL32(170,219,254,255):IM_COL32(23,41,92,255);
+        const ImU32 bottom=day?IM_COL32(252,194,158,255):IM_COL32(173,76,100,255);
+        if(lab.backdrop()==GlassBackdrop::Content){
+            const auto start=dl->VtxBuffer.Size;
+            dl->AddRectFilled(a,b,IM_COL32_WHITE,r);
+            for(int j=start;j<dl->VtxBuffer.Size;++j){
+                auto& p=dl->VtxBuffer[j];
+                const float t=std::clamp((p.pos.y-a.y)/h*.74f+(p.pos.x-a.x)/w*.26f,0.f,1.f);
+                p.col=(p.col&IM_COL32_A_MASK)|(design_detail::Mix(top,bottom,t)&~IM_COL32_A_MASK);
+            }
+        }
+        const auto artwork=dl->VtxBuffer.Size;
+        dl->PushClipRect(a,b,true);
+        const ImVec2 sun{a.x+w*.83f,a.y+h*.34f};
+        for(int j=0;j<11;++j)
+            dl->AddCircle(sun,s(36.f+5.f*j),IM_COL32(255,221,172,98),96,s(1));
+        dl->AddCircleFilled(sun,s(30),day?IM_COL32(255,157,94,255):IM_COL32(255,172,118,255));
+        for(int j=0;j<21;++j){
+            for(int t=0;t<=64;++t) {
+                const float u=t/64.f;
+                dl->PathLineTo({a.x+u*w,a.y+h*(.49f+.019f*j+.11f*std::sin(6*u+j*.104f)+.035f*std::sin(u*14.f))});
+            }
+            dl->PathStroke(day?IM_COL32(22,93,169,116):IM_COL32(122,216,255,139),0,s(1.4f));
+        }
+        for(int j=artwork;j<dl->VtxBuffer.Size;++j){
+            auto& p=dl->VtxBuffer[j];
+            const float fade=std::clamp((std::min(p.pos.y-a.y,b.y-p.pos.y)-r*.65f)/r,0.f,1.f);
+            const auto alpha=ImU32(float(p.col>>IM_COL32_A_SHIFT)*fade);
+            p.col=(p.col&~IM_COL32_A_MASK)|(alpha<<IM_COL32_A_SHIFT);
+        }
+        dl->PopClipRect();
+    }
+    void compound_preview(float w){
+        using namespace caesarui;
+        const char* parts[]={tr("Whole control","整个控件"),tr("Body","控件底面"),tr("Panel","面板"),
+            tr("Track","轨道"),tr("Thumb","滑钮"),tr("Selection","选中层"),tr("Action","主操作"),tr("Popup","弹层")};
+        const bool wide=w>=s(730);
+        const float right=s(193);
+        if(wide){
+            choose_material(w-right-s(236));
+            ImGui::SameLine(0,s(18));
+            Select("compound-part",lab.part,parts,8,right);
+            ImGui::SameLine(0,s(18));
+            lab_target(s(200));
+        }else{
+            choose_material(w);
+            Select("compound-part",lab.part,parts,8,w);
+            lab_target(w);
+        }
+        gap(1);
+        const auto at=ImGui::GetCursorScreenPos();
+        const float pad=s(24),gapX=s(44);
+        const float cell=(w-2*pad-(wide?gapX:0))/(wide?2.f:1.f);
+        const float row=std::max(s(55),ImGui::GetFrameHeight()+s(13));
+        const float block=s(47)+4*row;
+        const float height=block*(wide?1:2)+s(38);
+        if(lab.backdrop()==GlassBackdrop::Wallpaper)scenery(w,height/dpi);
+        else ImGui::Dummy({w,height});
+        const auto after=ImGui::GetCursorScreenPos();
+        auto* dl=ImGui::GetWindowDrawList();
+        const ImVec2 end{at.x+w,at.y+height};
+        const bool day=is_light();
+        if(!HighContrast()){
+            const auto first=dl->VtxBuffer.Size;
+            dl->AddRectFilled(at,end,IM_COL32_WHITE,s(22));
+            for(int j=first;j<dl->VtxBuffer.Size;++j){
+                auto& v=dl->VtxBuffer[j];
+                const float t=std::clamp((v.pos.x-at.x)/w*.70f+(v.pos.y-at.y)/height*.30f,0.f,1.f);
+                const auto c=design_detail::Mix(day?IM_COL32(204,231,255,255):IM_COL32(22,62,99,255),
+                                                day?IM_COL32(249,216,225,255):IM_COL32(88,40,82,255),t);
+                v.col=(v.col&IM_COL32_A_MASK)|(c&~IM_COL32_A_MASK);
+            }
+            // Repeated fine lines expose the difference between a blurred
+            // underlay, a refracted edge and a fully opaque surface.
+            dl->PushClipRect(at,end,true);
+            for(int i=0;i<26;++i){
+                for(int j=0;j<=96;++j){
+                    const float u=j/96.f;
+                    const float wave=.39f+.15f*std::cos(8*u+.047f*i)+.15f*std::sin(4*u+.04f*i);
+                    dl->PathLineTo({at.x+w*u,at.y+height*(wave+.012f*i)});
+                }
+                dl->PathStroke(day?IM_COL32(57,110,174,46):IM_COL32(150,219,255,54),0,s(1.5f));
+            }
+            dl->PopClipRect();
+        }
+        if(wide)dl->AddLine({at.x+w*.5f,at.y+pad},{at.x+w*.5f,end.y-pad},alpha(design.colors.text,40),s(1));
+        MaterialScope base(componentGlass,SurfaceStyle::Frosted());
+        MaterialScope current(componentGlass,lab.style(lab.material),MaterialLab::parts[lab.part]);
+        ImGui::PushID("compound-demo");
+        const float x=at.x+pad,y=at.y+s(52);
+        draw_text(strong,{x,at.y+s(15)},design.colors.text,tr("Playback","播放设置"));
+        const char* modes[]={tr("Stereo","立体声"),tr("Spatial","空间音频"),tr("Original","原声")};
+        set_pos(x,y);
+        Segmented("mode",demoTab,modes,3,cell);
+        const auto segmentMin=ImGui::GetItemRectMin(),segmentMax=ImGui::GetItemRectMax();
+        segmentPreviewRect={segmentMin.x,segmentMin.y,segmentMax.x,segmentMax.y};
+#ifndef _WIN32
+        platformSegmentRect=itemRect();
+#endif
+        set_pos(x,y+row);
+        Slider("level",demoSlider,0,1,cell);
+#ifndef _WIN32
+        platformSliderRect=itemRect();
+#endif
+        set_pos(x,y+2*row);
+        Switch(tr("Auto play","自动播放"),demoSwitch);
+        set_pos(x+cell-std::min(cell*.47f,s(156)),y+2*row);
+        Stepper("replays",step,0,10,1,std::min(cell*.47f,s(156)));
+        set_pos(x,y+3*row);
+        if(SlideToConfirm(confirmed?tr("Saved###confirm","已保存###confirm"):tr("Slide to save###confirm","滑动保存###confirm"),confirmed,cell)){
+            confirmed=true; resetConfirm=ImGui::GetTime()+1.6;
+        }
+        if(confirmed&&ImGui::GetTime()>resetConfirm)confirmed=false;
+        const float rx=wide?x+cell+gapX:x,ry=wide?y:y+block;
+        draw_text(strong,{rx,ry-s(37)},design.colors.text,tr("Listening reminder","定时提醒"));
+        const char* names[]={tr("Every day","每天"),tr("Weekdays","工作日"),tr("Weekends","周末")};
+        set_pos(rx,ry);
+        const float btn=std::min(s(100),cell*.33f);
+        Select("repeat",demoSelect,names,3,cell-btn-s(12));
+        set_pos(rx+cell-btn,ry);
+        if(Button(tr("Apply","应用"),{.variant=ButtonVariant::Primary,.width=btn}))set_notice(tr("Saved","已保存"));
+        set_pos(rx,ry+row);
+        DateReel("reminder",appointment,{.width=cell,.chinese=zh(),.minuteStep=5});
+        const auto reelMin=ImGui::GetItemRectMin(),reelMax=ImGui::GetItemRectMax();
+        reelPreviewRect={reelMin.x,reelMin.y,reelMax.x,reelMax.y};
+        ImGui::PopID();
+        set_pos(after.x,after.y);
     }
     void material(float w) {
         using namespace caesarui;
-        constexpr float h=264;
-        const auto a=scenery(w,h),save=ImGui::GetCursorScreenPos();
-        const float mx=std::min(s(244),w*.57f),my=s(128);
-        const ImVec2 span{w-mx-s(32),s(h-32)-my};
-        set_pos(a.x+s(16)+drag.x*span.x,a.y+s(16)+drag.y*span.y);
-        auto opt=options(static_cast<CardMaterial>(materialIndex));
-        interactive_card(effects,"##material-lens",{mx,my},opt);
-        move_lens(drag,span);
-        const auto c=ImGui::GetItemRectMin();
-        const bool light=is_light() && !HighContrast();
-        const auto ink=light?IM_COL32(15,22,40,255):IM_COL32_WHITE;
-        auto* dl=ImGui::GetWindowDrawList();
-        // Give lettering its own scrim so that opacity can be tested down to
-        // ten percent over a bright sky without sacrificing legibility.
-        if(!HighContrast()) dl->AddRectFilled(c,{c.x+mx,c.y+my},
-            light?alpha(IM_COL32_WHITE,94):IM_COL32(12,17,34,90),s(cardRadius));
-        DrawIcon(dl,Icon::Layers,{c.x+s(34),c.y+s(43)},s(23),ink);
-        draw_text(heading,{c.x+s(57),c.y+s(30)},ink,material_name(materialIndex));
-        draw_text(body,{c.x+s(23),c.y+s(76)},ink,tr("Drag to reposition","拖动镜片查看折射"));
+        if(lab.view==1)lab.material=1;
+        if(lab.view==3)lab.material=2;
+        const char* tabs[]={tr("Compare","四材质对照"),tr("Inheritance","参数继承"),tr("Live preview","单件预览"),tr("Windows desktop","Windows 桌面"),tr("Compound","复合控件")};
+        const bool wide=w>=s(840);
+        if(w>s(644)){
+            if(Segmented("lab-view",lab.view,tabs,5,wide?w-s(260):w)) lab.setView(lab.view);
+        } else if(Select("lab-view",lab.view,tabs,5,w)) lab.setView(lab.view);
+        if(wide)ImGui::SameLine(0,s(20));
+        const bool desktop=lab.view==3,pair=lab.view==1,compare=lab.view==0;
+        const float sw=wide?s(240):w;
+        if(desktop) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(componentGlass.desktopAvailable&&optics&&!HighContrast()?
+                tr("System acrylic","系统亚克力"):tr("Opaque fallback","备用实底"));
+        } else if(pair)lab_target(sw);
+        else {
+            const char* sources[]={tr("Content","下方内容"),tr("Wallpaper","原始背景")};
+            Segmented("background",lab.source,sources,2,sw);
+        }
+        gap(1);
+        if(lab.view==4){
+            compound_preview(w);
+            gap(1);
+            if(lab.part)note(tr("Other parts use frosted glass. Open the repeat menu to check the popup.",
+                                "未选中的部位使用磨砂玻璃。展开提醒周期菜单可检查弹层。"));
+            lab_fields(w);
+            Switch(ui_label("Optical pass","背景折射").c_str(),optics,HighContrast());
+            return;
+        }
+        const auto& c=design.colors;
+        const int cols=compare?(w>=s(820)?4:w>=s(410)?2:1):pair?(w>=s(430)?2:1):1;
+        const int n=compare?4:pair?2:1;
+        const float gx=s(14),cell=(w-gx*(cols-1))/cols,ph=s(compare||pair?220.f:245.f);
+        const float label=compare||pair?s(32):0.f;
+        const float total=(ph+label+gx)*((n+cols-1)/cols)-gx;
+        if(!optics||HighContrast()||!componentGlass.submit){
+            if(!desktop) {
+                note(tr("Using the theme fallback. Optical adjustments are saved for preview when enabled.",
+                        "当前为备用样式。调整的光学参数将在启用背景折射后生效。"));
+            }
+        }
+        const auto at=ImGui::GetCursorScreenPos();
+        if(lab.backdrop()==GlassBackdrop::Wallpaper || (!compare&&!pair)){
+            scenery(w,total/dpi);
+            scene.y+=label;scene.h-=label;
+        }
+        else ImGui::Dummy({w,total});
+        const auto save=ImGui::GetCursorScreenPos();
+        for(int i=0;i<n;++i){
+            const int k=compare?i:lab.material;
+            const float x=at.x+(i%cols)*(cell+gx),y=at.y+(i/cols)*(ph+label+gx);
+            const ImVec2 a{x,y+label};
+            const auto style=lab.style(k,!pair||i==1);
+            const auto values=Resolve(style,&lab.app);
+            ImGui::PushID(i);
+            if(label>0 && lab.backdrop()==GlassBackdrop::Wallpaper && i>=cols)
+                ImGui::GetWindowDrawList()->AddRectFilled({x-gx*.5f,y-gx},{x+cell+gx*.5f,a.y},c.background);
+            if(compare){
+                set_pos(x,y);
+                if(ImGui::InvisibleButton("pick",{cell,label},ImGuiButtonFlags_EnableNav))lab.material=k;
+                const bool sel=k==lab.material;
+                draw_text(strong,{x+s(4),y+s(3)},sel?c.link:c.text,MaterialLab::name(k));
+                if(sel)DrawIcon(ImGui::GetWindowDrawList(),Icon::Check,{x+cell-s(12),y+s(12)},s(16),c.link);
+                if(ImGui::IsItemHovered())ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            }else if(pair){
+                char title[96];
+                std::snprintf(title,sizeof title,"%s    %.2f",i?tr("Right · Frost","右侧 · 雾度"):tr("Left · Frost","左侧 · 雾度"),values.frost);
+                draw_text(strong,{x+s(4),y+s(3)},c.text,title);
+                const bool local=i&&lab.local.frosted.frost.has_value();
+                const auto tag=local?tr("Local","局部覆盖"):lab.app.frosted.frost?tr("Application","应用级"):tr("Preset","内置预设");
+                draw_text(caption,{x+cell-s(6)-caption->CalcTextSizeA(caption->FontSize,FLT_MAX,0,tag).x,y+s(4)},local?c.link:c.secondary,tag);
+            }
+            if(compare||pair) {
+                lab_art(a,cell,ph);
+            }else if(!desktop){
+                // Same landscape in both modes. Only Content may sample this
+                // waveform. Moving the card exposes the difference directly.
+                auto* dl=ImGui::GetWindowDrawList();
+                for(float u=s(24);u<cell-s(24);u+=s(6)){
+                    float h=s(3.f+19.f*std::abs(std::sin(u/s(57))*std::cos(u/s(13))));
+                    float cy=a.y+.60f*ph;
+                    dl->AddRectFilled({x+u,cy-h},{x+u+s(2),cy+h},IM_COL32(227,248,255,138),s(1));
+                }
+            }
+            const float bw=std::min(s(144),cell-s(26)),cw=std::min(s(compare?196.f:pair?270.f:286.f),cell-s(24));
+            const float ch=s(compare||pair?112.f:158.f);
+            if(compare||pair){
+                set_pos(x+(cell-bw)*.5f,a.y+s(23));
+                const ButtonOptions o{.loading=lab.previewState==1,.disabled=lab.previewState==2,.width=bw};
+                if(Button(tr("Play","播放"),o,componentGlass,style))set_notice(tr("Play pressed","已点击播放"));
+                set_pos(x+(cell-cw)*.5f,a.y+s(87));
+            }else{
+                set_pos(x+s(12)+drag.x*std::max(0.f,cell-cw-s(24)),a.y+s(12)+drag.y*(ph-ch-s(24)));
+            }
+            interactive_card(componentGlass,"sample-card",{cw,ch},style,lab.radius);
+            const auto m=ImGui::GetItemRectMin();
+            if(!compare&&!pair)move_lens(drag,{std::max(1.f,cell-cw-s(24)),ph-ch-s(24)});
+            auto* dl=ImGui::GetWindowDrawList();
+            dl->PushClipRect(m,{m.x+cw,m.y+ch},true);
+            const ImU32 ink=c.text;
+            DrawIcon(dl,Icon::Layers,{m.x+s(25),m.y+s(28)},s(21),ink);
+            const auto labelText=[&](ImFont* font,float x0,float y0,const char* labelStr){
+                ImVec2 p{m.x+s(x0),m.y+s(y0)};
+                if(k<2&&!HighContrast())draw_text(font,{p.x,p.y+s(1)},is_light()?IM_COL32(255,255,255,166):IM_COL32(7,10,21,165),labelStr);
+                draw_text(font,p,ink,labelStr);
+            };
+            labelText(strong,45,19,tr("Night Garden","夜色花园"));
+            labelText(body,17,68,tr("12 tracks","12 首歌曲"));
+            if(!compare&&!pair)labelText(caption,17,116,tr("Drag or use arrow keys","拖动或使用方向键移动"));
+            dl->PopClipRect();
+            ImGui::PopID();
+        }
         set_pos(save.x,save.y);
-        gap(3);
-        material_select(w);
-        gap(4);
-        material_fields(w,w>=s(540));
         gap(2);
+        if(pair){
+            note(tr("Left follows the app. Override a single field on the right, then reset it to follow again.",
+                    "左侧始终跟随应用。右侧可逐项覆盖，点击字段旁的重置按钮恢复跟随。"));
+        }else{
+            if(desktop){
+                if(componentGlass.desktopAvailable&&optics&&!HighContrast())
+                    note(tr("Reduce tint weight to reveal more of the desktop. Keep this window active for Windows blur.",
+                            "调低「底色占比」可透出更多桌面。保持窗口在前台，Windows 会模糊后方内容。"));
+                else note(tr("System acrylic unavailable. Check Windows transparency, high contrast and the optical pass.",
+                             "当前使用实底。请检查系统透明效果、高对比度和背景折射开关。"));
+            }
+            else choose_material(wide?w-s(264):w);
+            if(wide&&!desktop)ImGui::SameLine(0,s(24));
+            lab_target(wide?s(240):w);
+        }
+        gap(2);
+        lab_fields(w);
         Switch(ui_label("Optical pass","背景折射").c_str(),optics,HighContrast());
-        ImGui::SameLine(0,s(22));Switch(ui_label("Reduce motion","减少动效").c_str(),reduced,HighContrast());
-        if(w>s(555)) ImGui::SameLine(0,s(24));
-        if(Button(ui_label("Reset","重置").c_str(),{.variant=ButtonVariant::Secondary})) reset_material();
-        gap(10);
+        if(w>s(385))ImGui::SameLine(0,s(22));
+        Switch(ui_label("Reduce motion","减少动效").c_str(),reduced,HighContrast());
+        if(compare||pair){
+            if(w>s(632))ImGui::SameLine(0,s(24));
+            const char* states[]={tr("Normal","正常"),tr("Loading","加载"),tr("Disabled","禁用")};
+            Select("preview-state",lab.previewState,states,3,std::min(s(185),w));
+        }
+        gap(8);
         title(tr("Color studies","配色预览"));
         int picked=-1;
         const auto p=ImGui::GetCursorScreenPos();
+        MaterialScope colorMenu(componentGlass,preview_style());
         ice_showcase::DrawShowcaseMenu(effects,p.x,p.y,std::min(w,s(500)),dpi,ReducedMotion(),zh(),&picked);
         if(picked>=0) pick_palette(picked);
     }
@@ -896,24 +1307,39 @@ struct Gallery {
     void desktop_page() {
         title(tr("Desktop utilities","桌面工具"));
         if(caesarui::Button(ui_label("Browse for a file","选择文件").c_str(),{.variant=caesarui::ButtonVariant::Primary})) {
+#ifdef _WIN32
             wchar_t path[1024]{};
             OPENFILENAMEW dlg{}; dlg.lStructSize=sizeof(dlg); dlg.hwndOwner=GetActiveWindow();
             dlg.lpstrFile=path;dlg.nMaxFile=1024;dlg.lpstrFilter=zh()?L"所有文件\0*.*\0\0":L"All files\0*.*\0\0";
             dlg.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_DONTADDTORECENT;
             if(GetOpenFileNameW(&dlg)) selectedFile=path+dlg.nFileOffset;
+#else
+            pickFile=true;
+#endif
         }
+#ifdef _WIN32
         if(!selectedFile.empty()) {
             char selectedName[4096]{};
             WideCharToMultiByte(CP_UTF8,0,selectedFile.c_str(),-1,selectedName,sizeof(selectedName),nullptr,nullptr);
             ImGui::Text(tr("Selected: %s","已选择：%s"),selectedName);
-        } else note(tr("The gallery displays the selected name only.","这里只显示文件名，不读取文件内容。"));
+        } else
+#else
+        if(!pickedName.empty()) ImGui::Text(tr("Selected: %s","已选择：%s"),pickedName.c_str()); else
+#endif
+        note(tr("The gallery displays the selected name only.","这里只显示文件名，不读取文件内容。"));
         gap(12);
         caesarui::Switch(ui_label("Show status diagnostics","显示底部性能信息").c_str(),showMetrics);
         caesarui::Badge("Ctrl + K",caesarui::Severity::Info);
         ImGui::SameLine();note(tr("Focus the global component search","打开组件搜索"));
         gap(10);
         if(caesarui::Button(tr("About CaesarUI###about-button","关于 CaesarUI###about-button"))) caesarui::OpenDialog(ui_label("About CaesarUI","关于 CaesarUI").c_str());
-        (void)caesarui::ConfirmDialog(ui_label("About CaesarUI","关于 CaesarUI").c_str(),tr("Version 0.2.0  /  Dear ImGui 1.91.9  /  Direct3D 11","版本 0.2.0  /  Dear ImGui 1.91.9  /  Direct3D 11"),tr("Close","关闭"),tr("Back","返回"));
+        (void)caesarui::ConfirmDialog(ui_label("About CaesarUI","关于 CaesarUI").c_str(),
+#ifdef _WIN32
+            "CaesarUI / Dear ImGui 1.91.9 / Direct3D 11"
+#else
+            "CaesarUI / Dear ImGui 1.91.9 / OpenGL ES 3"
+#endif
+            ,tr("Close","关闭"),tr("Back","返回"));
     }
     void playground(float w) {
         title(tr("Compose a settings card","拼一个设置卡片"));
@@ -921,7 +1347,7 @@ struct Gallery {
         caesarui::Checkbox(ui_label("Switch","开关").c_str(),playSwitch);ImGui::SameLine();
         caesarui::Checkbox(ui_label("Action","操作按钮").c_str(),playButton);
         gap(12);
-        const auto a=feature(w,257,static_cast<caesarui::CardMaterial>(materialIndex));
+        const auto a=feature(w,257);
         const auto save=ImGui::GetCursorScreenPos();
         draw_text(body,{a.x+s(20),a.y+s(20)},design.colors.text,tr("Device preferences","设备设置"));
         set_pos(a.x+s(20),a.y+s(68));
@@ -929,7 +1355,8 @@ struct Gallery {
         set_pos(a.x+s(20),a.y+s(149));
         if(playSwitch) caesarui::Switch(ui_label("Accept local connections","允许局域网连接").c_str(),localSwitch);
         set_pos(a.x+s(20),a.y+s(193));
-        if(playButton && caesarui::Button(tr("Apply","应用"),{.variant=caesarui::ButtonVariant::Primary})) set_notice(tr("Playground settings applied","示例设置已应用"));
+        if(playButton && caesarui::Button(tr("Apply","应用"),{},componentGlass,
+                MaterialLab::make(lab.material,lab.local,caesarui::GlassBackdrop::Content))) set_notice(tr("Playground settings applied","示例设置已应用"));
         set_pos(save.x,save.y);
     }
     void search_results(float w) {
@@ -964,7 +1391,7 @@ struct Gallery {
             if(hit || (go && n==resultIndex)) {page=i; query.clear();resultIndex=0;return;}
             const bool selected=typing && n==resultIndex;
             auto* dl=ImGui::GetWindowDrawList();
-            dl->AddRectFilled(a,b,selected?c.selection:hot?c.hover:c.surface,s(15));
+            caesarui::FillPart(dl,a,b,selected?c.selection:hot?c.hover:c.surface,s(15));
             DrawIcon(dl,page_icon(i),{a.x+s(27),a.y+s(31)},s(22),c.link);
             dl->PushClipRect(a,{b.x-s(44),b.y},true);
             draw_text(strong,{a.x+s(53),a.y+s(10)},c.text,page_name(i));
@@ -973,20 +1400,66 @@ struct Gallery {
             DrawIcon(dl,Icon::ArrowRight,{b.x-s(24),a.y+s(31)},s(18),selected?c.link:c.secondary);
         }
     }
+    void glass_regression_page(float w) {
+        using namespace caesarui;
+        const auto& c=design.colors;
+        const auto option=[&](const char* label,bool& state,float nextWidth) {
+            if(Button(label,{.variant=state?ButtonVariant::Secondary:ButtonVariant::Ghost,.size=Size::Small}))
+                state=!state;
+            if(nextWidth>0 && ImGui::GetItemRectMax().x+nextWidth<ImGui::GetWindowPos().x+ImGui::GetWindowWidth())
+                ImGui::SameLine(0,s(8));
+        };
+        option(glassFixture.alternateWall?tr("Wall / Sea###wall","壁纸 / 海岸###wall"):tr("Wall / Dusk###wall","壁纸 / 暮色###wall"),
+               glassFixture.alternateWall,s(185));
+        option(glassFixture.alternateContent?tr("Content / Cool###art","内容 / 冷色###art"):tr("Content / Warm###art","内容 / 暖色###art"),
+               glassFixture.alternateContent,s(150));
+        option(glassFixture.bypass?tr("Show glass###layer","恢复玻璃###layer"):tr("Show source###layer","查看原始背景###layer"),
+               glassFixture.bypass,0);
+        gap(3);
+        const char* modes[]={tr("Reference","固定参考"),tr("Live settings","跟随参数")};
+        int mode=lab.follow?1:0;
+        if(Segmented("regression-mode",mode,modes,2,std::min(w,s(244))))lab.follow=mode==1;
+        if(lab.follow){
+            if(w>s(555))ImGui::SameLine(0,s(18));
+            choose_material(w>s(555)?std::min(w-s(262),s(565)):w);
+        }
+        const auto live=MaterialLab::make(lab.material,lab.local,GlassBackdrop::Content);
+        gap(8);
+        glassFixture.render(ImGui::GetCursorScreenPos(),w,dpi,strong,caption,c.text,c.secondary,
+                            c.divider,c.surface,optics,HighContrast(),lab.follow?&componentGlass:nullptr,live);
+        if(!optics||HighContrast()||!glassFixture.callback)
+            note(tr("Fallback preview. DX11 optics are not active in this view.","当前为备用样式，未启用 DX11 折射。"));
+        else if(lab.follow)
+            note(tr("Uses the current overrides on a shared content snapshot.","使用材质实验室中的应用和局部覆盖，所有面板共用同一张下层快照。"));
+        else
+            note(tr("Reference material is locked across samples. Point at an edge to test local refraction.",
+                    "四种场景使用同一组材质参数；移动鼠标到边缘测试局部折射。"));
+    }
     void body_page(float w) {
-        if(!query.empty()){search_results(w);return;}
+        using namespace caesarui;
+        if(!query.empty()){MaterialScope scope(componentGlass,preview_style());search_results(w);return;}
+        const bool editable=page!=Material && page!=GlassRegression && page!=Overview;
         if(page!=Overview) {
             const auto at=ImGui::GetCursorScreenPos();
             title(page_name(page));
+            if(editable && w>s(376)){
+                const float picker=std::min(s(530),w-s(246));
+                set_pos(at.x+w-picker-s(55),at.y);
+                choose_material(picker);
+            }
             set_pos(at.x+w-s(38),at.y);
             if(caesarui::IconButton("favorite",caesarui::Icon::Star,
                 favorites[page]?tr("Unfavorite","取消收藏"):tr("Favorite","收藏"),favorites[page],s(32)))
                 favorites[page]=!favorites[page];
-            set_pos(at.x,at.y+s(36));
-            p_text(page_caption(page));gap(10);
+            set_pos(at.x,at.y+s(45));
+            if(editable && w<=s(376))choose_material(w);
+            p_text(page_caption(page));gap(1);
         }
+        if(page==Overview){overview(w);return;}
+        if(page==Material){material(w);return;}
+        if(page==GlassRegression){glass_regression_page(w);return;}
+        MaterialScope scope(componentGlass,preview_style());
         switch(page) {
-        case Overview:overview(w);return;
         case Foundations:foundations(w);return;
         case Basic:basic(w);return;
         case Inputs:inputs(w);return;
@@ -994,7 +1467,6 @@ struct Gallery {
         case Layout:layout_page(w);return;
         case Feedback:feedback();return;
         case Motion:motion_page(w);return;
-        case Material:material(w);return;
         case ThemeEditor:theme_page(w);return;
         case Accessibility:accessibility();return;
         case DpiLab:dpi_page();return;
@@ -1019,21 +1491,20 @@ struct Gallery {
         palette_selector("palette",w);
         gap(1);
         note(tr("Material","材质"));
-        material_select(w);
-        gap(1);
-        material_fields(w,false);
+        if(page!=Material||(lab.view!=1&&lab.view!=3))choose_material(w);
+        else note(MaterialLab::name(lab.material));
+        lab_target(w);
+        lab_fields(w,true);
         Switch(tr("Background optics","背景折射"),optics,HighContrast());
         Switch(ui_label("Reduce motion","减少动效").c_str(),reduced,HighContrast());
-        if(Button(ui_label("Reset surface","恢复材质默认值").c_str(),{.variant=ButtonVariant::Ghost,.width=w})) reset_material();
-        if(Button(ui_label("Copy sample C++","复制 C++ 示例").c_str(),{.variant=ButtonVariant::Outline,.width=w})) {
-            const char* names[]={"Solid","Translucent","Frosted","Liquid","Acrylic","Elevated"};
-            char source[512]{};
-            std::snprintf(source,sizeof(source),
-                "caesarui::CardOptions options{.material=caesarui::CardMaterial::%s, .radius=%.1ff, "
-                ".light=%s, .reduced=%s, .opacity=%.2ff, .gloss=%.2ff, .refraction=%.1ff};\n"
-                "caesarui::draw_card(theme, min, max, options);",names[materialIndex],cardRadius,
-                is_light()?"true":"false",ReducedMotion()?"true":"false",cardOpacity,gloss,materialIndex==3?bend:-1.f);
-            ImGui::SetClipboardText(source);
+        if(Button(ui_label("Copy resolved C++","复制最终参数 C++").c_str(),{.variant=ButtonVariant::Outline,.width=w})) {
+            auto exportLab=lab;
+            if(page!=Material){
+                exportLab.view=page==Layout||page==Playground?0:4;
+                exportLab.part=0;
+                exportLab.source=page==Layout||page==Playground?1:0;
+            }
+            ImGui::SetClipboardText(exportLab.code(2).c_str());
             set_notice(tr("Sample copied","已复制示例"));
         }
     }
@@ -1084,11 +1555,11 @@ struct Gallery {
         // Assign named enums; their binary order is not part of the gallery API.
         const caesarui::ThemeMode modes[]={caesarui::ThemeMode::Light,caesarui::ThemeMode::Dark,caesarui::ThemeMode::System,
                                     caesarui::ThemeMode::HighContrast,caesarui::ThemeMode::Custom};
-        design.mode=modes[themeIndex];design.reducedMotion=reduced;
+        design.mode=systemContrast?caesarui::ThemeMode::HighContrast:modes[themeIndex];design.reducedMotion=reduced;
         const caesarui::Density densities[]={caesarui::Density::Compact,caesarui::Density::Standard,caesarui::Density::Comfortable};
         design.density=densities[densityIndex]; design.scale=dpi; design.systemDark=systemDark;
         renderedAccent=design.accent=accent();
-        const bool hc=themeIndex==3;
+        const bool hc=systemContrast||themeIndex==3;
         const bool still=reduced || hc || contrastFrame;
         const float target=is_light()?1.f:0.f;
         backdropLight=still?target:approach(backdropLight,target,io.DeltaTime,20.f);
@@ -1125,10 +1596,12 @@ struct Gallery {
         style.Colors[ImGuiCol_ScrollbarBg]={0,0,0,0};
         style.Colors[ImGuiCol_ScrollbarGrab]=ImGui::ColorConvertU32ToFloat4(alpha(design.colors.secondary,96));
         style.Colors[ImGuiCol_ScrollbarGrabHovered]=ImGui::ColorConvertU32ToFloat4(alpha(design.colors.secondary,170));
-        surfaces.reset();
-        const bool low=themeIndex==3 || !optics;
-        effects.begin_frame(dpi,reduced,themeIndex==3?ice_glass::Mode::HighContrast:ice_glass::Mode::Dark,
-                            low?nullptr:ice_glass::dx11::Batch::submit,&surfaces,true);
+        glassFixture.frame.count=0;
+        preferencesVisible=false;
+        componentGlass.materials=&lab.app;
+        componentGlass.dpi=dpi; componentGlass.reduced=reduced; componentGlass.light=is_light();
+        componentGlass.highContrast=hc;
+        effects.begin_frame(dpi,reduced,hc?ice_glass::Mode::HighContrast:ice_glass::Mode::Dark);
         const auto& c=design.colors;
         effects.override_palette({c.background,c.surface,c.elevated,c.text,c.secondary,c.link,
                                    c.focus,c.border,c.hover,c.pressed,c.danger});
@@ -1151,7 +1624,11 @@ struct Gallery {
         const bool compact=w<s(925);
         const float pad=s(compact?16.f:28.f);
         const bool showInspector=inspector && w>=s(700);
+#ifdef __ANDROID__
+        const bool navFits=w>=s(700) && (!showInspector || w>=s(1010));
+#else
         const bool navFits=w>=s(640) && (!showInspector || w>=s(1010));
+#endif
         const bool showNav=side && navFits;
         const float navTarget=showNav?1.f:0.f;
         sideReveal=still||!navFits?navTarget:approach(sideReveal,navTarget,io.DeltaTime,20.f);
@@ -1169,6 +1646,16 @@ struct Gallery {
                 alpha(c.accent,22),alpha(c.accent,12),alpha(c.accent,0),alpha(c.accent,0));
         }
         draw->AddRectFilled({0,h-footer},{w,h},c.background);
+#ifdef __ANDROID__
+        ImGui::SetNextWindowPos({s(12),header},ImGuiCond_Appearing);
+        ImGui::SetNextWindowSize({std::min(w-s(24),s(315)),std::min(h-header-s(12),s(570))},ImGuiCond_Appearing);
+        if(ImGui::BeginPopup("##touch-catalog")){
+            const int before=page;
+            navigation(ImGui::GetContentRegionAvail().x);
+            if(before!=page)ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+#endif
         if(nav>0) {
             draw->AddRectFilled({0,chrome.enabled?header:0.f},{nav,h},design_detail::Mix(c.surface,c.background,.37f));
             draw->AddLine({nav,chrome.enabled?header:0.f},{nav,h},c.divider,1);
@@ -1208,6 +1695,10 @@ struct Gallery {
         set_pos(std::lerp(closedToggle,navWidth-s(50),sideReveal),(chromeCompact?brand.y:toolbarY)-s(19));
         if(IconButton("sidebar",Icon::Sidebar,tr("Toggle sidebar","切换侧栏"),false,s(38))) {
             if(!showNav && inspector && w<s(1010)) inspector=false;
+#ifdef __ANDROID__
+            if(!navFits)ImGui::OpenPopup("##touch-catalog");
+            else
+#endif
             side=!showNav;
         }
         chromeItem();
@@ -1228,6 +1719,16 @@ struct Gallery {
             draw->AddLine({0,header-s(.5f)},{w,header-s(.5f)},alpha(c.border,115),1.f);
             draw_window_controls(w);
         }
+#ifdef __ANDROID__
+        ImGui::SetNextWindowPos({s(12),header},ImGuiCond_Appearing);
+        ImGui::SetNextWindowSize({std::min(w-s(24),s(315)),std::min(h-header-s(12),s(570))},ImGuiCond_Appearing);
+        if(ImGui::BeginPopup("##touch-catalog")){
+            const int before=page;
+            navigation(ImGui::GetContentRegionAvail().x);
+            if(before!=page)ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+#endif
         if(nav>0) {
             const float navTop=header+std::round(s(8));
             set_pos(s(12)+nav-navWidth,navTop);
@@ -1258,7 +1759,7 @@ struct Gallery {
             ImGui::EndChild();
         }
         if(showMetrics) note_footer(w,h,footer,compact?pad:nav+pad);
-        notices.Draw();
+        {MaterialScope noticeStyle(componentGlass,preview_style());notices.Draw();}
         chrome.modal=ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup);
         ImGui::End();
     }
@@ -1266,7 +1767,7 @@ struct Gallery {
         if(!showMetrics) return;
         char msg[160]{};
         char gpu[32]{};
-        if(gpuMs>=0) std::snprintf(gpu,sizeof(gpu),"%.2f ms",gpuMs); else std::snprintf(gpu,sizeof(gpu),tr("pending","待采样"));
+        if(gpuMs>=0) std::snprintf(gpu,sizeof(gpu),"%.2f ms",gpuMs); else std::snprintf(gpu,sizeof(gpu),"%s",tr("pending","待采样"));
         std::snprintf(msg,sizeof(msg),tr("%.0f FPS    /    CPU %.2f ms    /    GPU %s    /    UI DC %d    /    VTX %d","%.0f 帧/秒  /  CPU %.2f ms  /  GPU %s  /  绘制 %d  /  顶点 %d"),
                       ImGui::GetIO().Framerate,(std::max)(cpuMs,0.f),gpu,drawCalls,vertices);
         draw_text(caption,{pad,h-f+s(14)},design.colors.secondary,msg);

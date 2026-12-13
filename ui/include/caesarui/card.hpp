@@ -2,13 +2,13 @@
 // A card only paints its substrate. Paint labels / icons afterwards at native
 // pixel size. Only the sampled *backdrop* is refracted, never the foreground.
 #include <ice_glass/ice_glass.hpp>
-#include "preferences.hpp"
+#include "glass.hpp"
 #include <algorithm>
 #include <cmath>
 
 namespace caesarui {
 
-enum class CardMaterial { Solid, Translucent, Frosted, Liquid, Acrylic, Elevated };
+// Legacy options retain their sentinel and multiplier semantics.
 
 struct CardOptions {
     CardMaterial material = CardMaterial::Liquid;
@@ -35,7 +35,7 @@ struct Finish {
     float frost, veil, sheen, spread, refraction;
     bool lens;
 };
-constexpr Finish finish(CardMaterial m) {
+constexpr Finish legacyFinish(CardMaterial m) {
     // Optical-density and elevation presets; no per-component color palette.
     switch (m) {
         case CardMaterial::Solid:       return {1.f, 1.f, 0.f, 0.f, 0.f, false};
@@ -151,6 +151,14 @@ inline void paint(ice_glass::Theme& theme, ImVec2 a, ImVec2 b, const CardOptions
     const float s = scale(o.dpi), alpha = unit(o.opacity);
     const float radius = (std::max)(0.f, (std::min)(o.radius*s, .5f*(std::min)(b.x-a.x,b.y-a.y)));
     const auto baseRole = o.material == CardMaterial::Elevated ? ImGuiCol_PopupBg : ImGuiCol_ChildBg;
+    if(const auto* scope=MaterialScope::Current(SurfacePart::Panel)){
+        auto frame=scope->frame;
+        frame.highContrast|=theme.high_contrast();
+        frame.Paint(a,b,radius/material_detail::scale(frame.dpi),scope->style,
+                    {.hover=hover,.press=down,.reduced=o.reduced||theme.reduced_motion()||!o.track_pointer,
+                     .role=baseRole,.part=SurfacePart::Panel,.coverage=alpha});
+        return;
+    }
     const auto& palette = theme.palette();
     if (HighContrast() || theme.high_contrast()) {
         // Design::Apply and the standalone Ice theme can each request HC.
@@ -161,7 +169,7 @@ inline void paint(ice_glass::Theme& theme, ImVec2 a, ImVec2 b, const CardOptions
         return;
     }
 
-    const auto mat = finish(o.material);
+    const auto mat = legacyFinish(o.material);
     const float frost = o.frost >= 0.f ? unit(o.frost) : mat.frost;
     const auto bg = ImGui::GetStyleColorVec4(baseRole);
     const bool light = o.light || (bg.x+bg.y+bg.z > 1.8f);
@@ -221,15 +229,17 @@ inline void draw_card(ice_glass::Theme& theme, ImVec2 min, ImVec2 max, const Car
 // For a whole-card action: advances the cursor, uses native ImGui navigation
 // and leaves GetItemRectMin/Max available for labels, artwork and tooltips.
 // Do not put nested buttons in this hit target; use draw_card for containers.
-inline bool interactive_card(ice_glass::Theme& theme, const char* id, ImVec2 size,
-                             const CardOptions& options = {}) {
+namespace card_detail {
+template<class Paint>
+inline bool interact(const char* id, ImVec2 size,const CardOptions& options,
+                     bool themeReduced,Paint draw) {
     if (!id || !*id || !(size.x>0.f && size.y>0.f)) return false;
     const bool activated = ImGui::InvisibleButton(id,size,ImGuiButtonFlags_EnableNav);
     if (!ImGui::IsItemVisible()) return activated;
     const bool focused = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
     const bool hot = options.hot || ImGui::IsItemHovered() || focused;
     const bool held = options.pressed || ImGui::IsItemActive();
-    const bool reduced = options.reduced || theme.reduced_motion() || ReducedMotion();
+    const bool reduced = options.reduced || themeReduced || ReducedMotion();
     const float s = card_detail::scale(options.dpi);
     const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
     ImGui::PushID(id);
@@ -238,7 +248,7 @@ inline bool interactive_card(ice_glass::Theme& theme, const char* id, ImVec2 siz
     ImGui::PopID();
     // Only the substrate moves. The hit rectangle and label anchors stay still.
     const float d = reduced ? 0.f : s*(1.3f*press-.55f*hover);
-    card_detail::paint(theme,{a.x+d,a.y+d},{b.x-d,b.y-d},options,hover,card_detail::unit(press));
+    draw(ImVec2{a.x+d,a.y+d},ImVec2{b.x-d,b.y-d},hover,card_detail::unit(press));
     if (focused) {
         const float gap = s*2.5f;
         ImGui::GetWindowDrawList()->AddRect({a.x-gap,a.y-gap},{b.x+gap,b.y+gap},
@@ -247,4 +257,22 @@ inline bool interactive_card(ice_glass::Theme& theme, const char* id, ImVec2 siz
     return activated;
 }
 
+} // namespace card_detail
+
+inline bool interactive_card(ice_glass::Theme& theme,const char* id,ImVec2 size,const CardOptions& o={}) {
+    return card_detail::interact(id,size,o,theme.reduced_motion(),[&](ImVec2 a,ImVec2 b,float h,float p){
+        card_detail::paint(theme,a,b,o,h,p);
+    });
+}
+inline void draw_card(const GlassSurfaces& frame,ImVec2 a,ImVec2 b,const SurfaceStyle& style,float radiusDp=18.f){
+    frame.Paint(a,b,radiusDp,style,{.part=SurfacePart::Panel});
+}
+inline bool interactive_card(const GlassSurfaces& frame,const char* id,ImVec2 size,
+                             const SurfaceStyle& style,float radiusDp=18.f){
+    CardOptions o;
+    o.dpi=frame.dpi;o.radius=radiusDp;
+    return card_detail::interact(id,size,o,frame.reduced,[&](ImVec2 a,ImVec2 b,float h,float p){
+        frame.Paint(a,b,radiusDp,style,{.hover=h,.press=p,.part=SurfacePart::Panel});
+    });
+}
 } // namespace caesarui

@@ -18,6 +18,8 @@ struct DateReelOptions {
     int minuteStep = 1; // 1, 5, 10, 15, 30
     int minYear = 1900, maxYear = 2100;
     bool reducedMotion = false;
+    // Null is uncolored. Set a tint only when the host explicitly wants one.
+    std::optional<float> selectionTint;
 };
 
 namespace reel_detail {
@@ -30,15 +32,28 @@ inline int Days(int year, int month) {
 inline int Wrap(int i, int count) { return (i%count+count)%count; }
 inline float Resist(float distance) { return distance/(2.f+.5f*std::abs(distance)); }
 
-// Input, inertia and visual motion all use rows as their unit. The spring
-// displacement is relative to the committed row, so a cyclic reel can roll
-// across midnight without animating backwards through the entire day.
+// Position and detents use rows relative to the committed value. A small
+// hysteresis keeps a hovering finger from flipping between adjacent notches.
+inline int Detent(float raw,int previous) {
+    if(raw>previous+.56f) return int(std::floor(raw+.44f));
+    if(raw<previous-.56f) return int(std::ceil(raw-.44f));
+    return previous;
+}
+inline float MagneticPosition(float raw,int notch) {
+    const float d=raw-float(notch);
+    return float(notch)+d*std::lerp(.18f,1.f,
+        std::clamp(std::abs(d)/.56f,0.f,1.f));
+}
+
+// The existing spring is used for click, keyboard and wheel changes. Drag
+// release commits the latched row without carrying velocity into another row.
 inline float Interact(int& index, int count, bool cyclic, float row, bool still,
                       float center, bool activated, bool hover) {
     using namespace instrument_detail;
     auto* storage = ImGui::GetStateStorage();
     const auto pos = ImGui::GetID("pos"), velocity = ImGui::GetID("velocity");
-    const auto at = ImGui::GetID("at"), drag = ImGui::GetID("drag");
+    const auto at = ImGui::GetID("at"), drag = ImGui::GetID("drag"),
+               notchKey = ImGui::GetID("notch");
     const auto wheel = ImGui::GetID("wheel"), last = ImGui::GetID("last");
     const auto& io = ImGui::GetIO();
     const float dt = io.DeltaTime;
@@ -46,39 +61,44 @@ inline float Interact(int& index, int count, bool cyclic, float row, bool still,
     const bool continuous = storage->GetInt(last,-1) == frame-1;
     ice_glass::Spring motion{storage->GetFloat(pos),storage->GetFloat(velocity)};
     const auto previous = ImGui::GetID("index");
-    if (!continuous || storage->GetInt(previous,index) != index) motion = {};
-    bool moving = continuous && storage->GetBool(drag);
+    const bool same=continuous && storage->GetInt(previous,index)==index;
+    if(!same)motion={};
+    bool moving = same && storage->GetBool(drag);
+    int notch=same?storage->GetInt(notchKey):0;
     int delta = 0;
     bool wheelMoved = false;
     if (hover || ImGui::IsItemActive()) ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
     if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(0)) {
-        storage->SetFloat(at,io.MousePos.y+motion.x*row);
-        moving = false;
-        motion.v = 0;
+        storage->SetFloat(at,io.MousePos.y);
+
+        moving=false;notch=0;motion={};
     }
     const bool pointer = ImGui::IsItemActive() && ImGui::IsMouseDown(0);
+    const bool released = same && ImGui::IsMouseReleased(0) &&
+        ImGui::IsItemDeactivated() && ImGui::IsMousePosValid();
+    const auto readDrag=[&] {
+        const float raw=std::clamp((storage->GetFloat(at)-io.MousePos.y)/row,-500.f,500.f);
+        const float bounded=cyclic?raw:std::clamp(raw,-float(index),float(count-1-index));
+        notch=Detent(bounded,notch);
+        if(!cyclic)notch=std::clamp(notch,-index,count-1-index);
+        const float projected=still?float(notch):MagneticPosition(bounded,notch)+Resist(raw-bounded);
+        motion={projected,0.f};
+    };
     if (pointer && ImGui::IsMousePosValid()) {
-        if (ImGui::IsMouseDragging(0,4*Scale())) moving = true;
-        if (moving) {
-            float next = std::clamp((storage->GetFloat(at)-io.MousePos.y)/row,-500.f,500.f);
-            if (!cyclic) {
-                const float bound = std::clamp(next,-float(index),float(count-1-index));
-                next = bound + Resist(next-bound);
-            }
-            const float rate = (next-motion.x)/(std::max)(.001f,dt);
-            const float gain = 1-std::exp(-dt*36.f);
-            motion.v += (std::clamp(rate,-32.f,32.f)-motion.v)*gain;
-            motion.x = next;
-        }
+        if (ImGui::IsMouseDragging(0,4*Scale())) moving=true;
+        if (moving)readDrag();
     } else {
-        if (moving && ImGui::IsItemDeactivated() && ImGui::IsMouseReleased(0)) {
-            // Estimate a short coast, round to an actual entry and preserve
-            // release velocity for the final spring. Commit exactly once.
-            delta = int(std::round(motion.x + (still ? 0.f : motion.v*.16f)));
-        } else if (activated && ImGui::IsMouseReleased(0)) {
-            delta = int(std::round((io.MousePos.y-center)/row));
-        }
-        moving = false;
+        const bool commitDrag=released && (moving || std::abs(storage->GetFloat(at)-io.MousePos.y)>4*Scale());
+        if (commitDrag) {
+            readDrag();
+            delta=notch;
+            // Exactly the last snapped row. No continued coasting after lift.
+            motion.x=float(delta);
+            motion.v=0.f;
+        } else if (activated && released) {
+            delta=int(std::round((io.MousePos.y-center)/row));
+        } else if(moving)motion={}; // Cancelled/lost pointer never commits.
+        moving=false;notch=0;
         if (hover && io.MouseWheel != 0 && !io.KeyCtrl) {
             const float sum = std::clamp(storage->GetFloat(wheel)-io.MouseWheel,-100.f,100.f);
             delta = int(sum);
@@ -106,6 +126,7 @@ inline float Interact(int& index, int count, bool cyclic, float row, bool still,
     storage->SetFloat(pos,motion.x);
     storage->SetFloat(velocity,motion.v);
     storage->SetBool(drag,moving);
+    storage->SetInt(notchKey,notch);
     return motion.x;
 }
 
@@ -122,12 +143,13 @@ inline void Format(char (&buf)[32], Unit unit, int n, bool chinese, bool compact
         std::snprintf(buf,sizeof(buf),"%02d",n);
 }
 
-inline void DrawColumn(Unit unit, int& value, int first, int count, int step, bool chinese,
+inline bool DrawColumn(Unit unit, int& value, int first, int count, int step, bool chinese,
                        bool still, float width, float height, float row) {
     using namespace instrument_detail;
     ImGui::PushID(int(unit));
-    const bool activated = Target("##reel",{width,height});
+    const bool activated = Target("##reel",{width,height},false);
     const bool hover = ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride);
+    const bool pressed=ImGui::IsItemActive()&&ImGui::IsMouseDown(0);
     const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
     const float cy = (a.y+b.y)*.5f;
     const bool cyclic = unit != Unit::Year;
@@ -137,12 +159,10 @@ inline void DrawColumn(Unit unit, int& value, int first, int count, int step, bo
     if (ImGui::IsItemVisible()) {
         const float s = Scale();
         const bool compact = width < (unit == Unit::Year ? 70.f : 48.f)*s;
-        if (hover || ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+        if (pressed) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
         auto* dl = ImGui::GetWindowDrawList();
         const ImVec2 tl{a.x+3*s,cy-row*.5f}, br{b.x-3*s,cy+row*.5f};
-        const float highlight = Motion("hover",hover?1.f:0.f,still);
-        if (highlight > .001f)
-            dl->AddRectFilled(tl,br,Paint(Fade(AccentColor(),.13f*highlight)),row*.42f);
+
         FocusRing(tl,br,row*.42f);
         dl->PushClipRect(a,b,true);
         const int nearest = int(std::round(offset));
@@ -173,7 +193,9 @@ inline void DrawColumn(Unit unit, int& value, int first, int count, int step, bo
         dl->PopClipRect();
     }
     ImGui::PopID();
+    return pressed;
 }
+
 } // namespace reel_detail
 
 // Click, drag, wheel or Tab between units. Up/Down step one, Page Up/Down
@@ -207,14 +229,15 @@ inline bool DateReel(const char* id, DateTime& value, DateReelOptions o = {}) {
     const auto b = ImVec2{a.x+w,a.y+h};
     const float cy = a.y+h*.5f;
     auto* dl = ImGui::GetWindowDrawList();
-    if (ImGui::IsRectVisible(a,b)) {
-        const auto base = Color(ImGuiCol_FrameBg);
-        const auto border = Color(ImGuiCol_Border);
-        const auto band = Mix(base,AccentColor(),HighContrast()?.24f:.12f);
-        dl->AddRectFilled(a,b,Paint(Fade(base,HighContrast()?1.f:.50f)),ImGui::GetStyle().ChildRounding);
-        dl->AddRectFilled({a.x+pad,cy-row*.5f},{b.x-pad,cy+row*.5f},Paint(band),row*.5f);
-        if (HighContrast())
-            dl->AddRect({a.x+pad,cy-row*.5f},{b.x-pad,cy+row*.5f},Paint(border),row*.5f,0,2*s);
+    const bool visible=ImGui::IsRectVisible(a,b);
+    ImDrawListSplitter layers;
+    if (visible) {
+        const auto base=Color(ImGuiCol_FrameBg),border=Color(ImGuiCol_Border);
+        FillPart(dl,a,b,Paint(Fade(base,HighContrast()?1.f:.50f)),ImGui::GetStyle().ChildRounding,SurfacePart::Panel);
+        // Keep separate layers so a pressed optical rim can sample the
+        // pre-rendered digits without altering the clear centre.
+        layers.Split(dl,3);
+        layers.SetCurrentChannel(dl,1);
         if (time) {
             const float x = b.x-pad-unit;
             Label(dl,{x-6*s,cy-row*.5f},{x+6*s,cy+row*.5f},Paint(Color(ImGuiCol_Text)),":");
@@ -224,8 +247,9 @@ inline bool DateReel(const char* id, DateTime& value, DateReelOptions o = {}) {
             dl->AddLine({x,cy-row*.25f},{x,cy+row*.25f},Paint(border),s);
         }
     }
+    bool pressed=false;
     const auto column = [&](Unit kind, int& v, int first, int count, int stride, float width) {
-        DrawColumn(kind,v,first,count,stride,o.chinese,still,width,h,row);
+        pressed|=DrawColumn(kind,v,first,count,stride,o.chinese,still,width,h,row);
     };
     ImGui::SetCursorScreenPos({a.x+pad,a.y});
     if (date) {
@@ -247,6 +271,17 @@ inline bool DateReel(const char* id, DateTime& value, DateReelOptions o = {}) {
     }
     ImGui::SameLine(0,0);
     ImGui::Dummy({pad,h});
+    if(visible){
+        const float press=Motion("selection-press",pressed?1.f:0.f,still);
+        const float inset=pad*(1.f-1.18f*press),half=row*(.5f+.23f*press);
+        // Solid and resting lenses remain behind the text. Only a pressed
+        // optical lens samples it, and the shader only writes along the rim.
+        const bool refractDigits=press>.001f && !OpaqueSelectionLens();
+        layers.SetCurrentChannel(dl,refractDigits?2:0);
+        ClearSelectionLens(dl,{a.x+inset,cy-half},{b.x-inset,cy+half},half,press,
+            Mix(Color(ImGuiCol_FrameBg),AccentColor(),.12f),row*.5f,o.selectionTint);
+        layers.Merge(dl);
+    }
     ImGui::EndGroup();
     ImGui::PopID();
     return value != before;

@@ -44,24 +44,32 @@ inline void Droplet(ImDrawList* dl, ImVec2 a, ImVec2 b, ImVec4 face, ImU32 edge,
     const float s = Scale(), r = (b.y-a.y)*.5f, cy = a.y+r;
     const auto fill = Paint(face);
     if (merge >= .998f || b.x-a.x < 4*r+6*s) {
-        GlassSurface(dl,a,b,r,fill,edge,hover,down);
+        GlassSurface(dl,a,b,r,fill,edge,hover,down,1,SurfacePart::Action);
         return;
     }
     const float x1 = std::round(b.x-r), x0 = std::round(x1-2*r);
     if (merge <= .2f) {
         const float gap = 6*s*(1-merge*5);
-        GlassSurface(dl,a,{x0+r-gap,b.y},r,fill,edge,hover,down);
-        GlassSurface(dl,{x1-r,a.y},b,r,fill,edge,hover,down);
+        GlassSurface(dl,a,{x0+r-gap,b.y},r,fill,edge,hover,down,1,SurfacePart::Action);
+        GlassSurface(dl,{x1-r,a.y},b,r,fill,edge,hover,down,1,SurfacePart::Action);
         return;
     }
 
     dl->PushClipRect({a.x-10*s,a.y-10*s},{x0,b.y+12*s},true);
-    GlassSurface(dl,a,{x0+r,b.y},r,fill,edge,hover,down);
+    GlassSurface(dl,a,{x0+r,b.y},r,fill,edge,hover,down,1,SurfacePart::Action);
     dl->PopClipRect();
     dl->PushClipRect({x1,a.y-10*s},{b.x+10*s,b.y+12*s},true);
-    GlassSurface(dl,{x1-r,a.y},b,r,fill,edge,hover,down);
+    GlassSurface(dl,{x1-r,a.y},b,r,fill,edge,hover,down,1,SurfacePart::Action);
     dl->PopClipRect();
 
+    // The connecting strip belongs to the same action. Clip a growing
+    // waist between the two caps, so no overlapping area is sampled twice.
+    if(MaterialScope::Current(SurfacePart::Action)){
+        const float t=(merge-.2f)/.8f;
+        const float half=r*(.12f+.88f*std::sqrt(t*(2.f-t)));
+        PaintPart(dl,{x0,cy-half},{x1,cy+half},0,fill,SurfacePart::Action,hover,down);
+        return;
+    }
     constexpr int steps = 24;
     ImVec2 top[steps+1], bottom[steps+1];
     const float t = (merge-.2f)/.8f;
@@ -230,7 +238,7 @@ inline int ButtonGroup(const char* id, const char* const* labels, int count, But
         auto* dl = ImGui::GetWindowDrawList();
         const auto edge = Color(ImGuiCol_Border), ink = Color(ImGuiCol_Text);
         GlassSurface(dl,{a.x-d,a.y-d},{b.x+d,b.y+d},h*.5f+d,Paint(Color(ImGuiCol_Button)),
-                     Paint(Fade(edge,HighContrast()?1.f:.75f)),hover,press,.76f);
+                     Paint(Fade(edge,HighContrast()?1.f:.75f)),hover,press,.76f,SurfacePart::Track);
         for (int i=0;i<count;++i) {
             const ImVec2 lo = o.vertical ? ImVec2(a.x,a.y+i*cell) : ImVec2(a.x+i*cell,a.y);
             const ImVec2 hi = o.vertical ? ImVec2(b.x,lo.y+cell) : ImVec2(lo.x+cell,b.y);
@@ -243,7 +251,7 @@ inline int ButtonGroup(const char* id, const char* const* labels, int count, But
             const ImVec2 l{lo.x+pad,lo.y+pad}, r{hi.x-pad,hi.y-pad};
             if (hot) {
                 const auto tint = Mix(Color(ImGuiCol_ButtonHovered),Color(ImGuiCol_ButtonActive),press);
-                dl->AddRectFilled(l,r,Paint(tint),h*.5f-pad);
+                FillPart(dl,l,r,Paint(tint),h*.5f-pad);
                 if (nav) dl->AddRect(l,r,Paint(Color(ImGuiCol_NavCursor)),h*.5f-pad,0,2*s);
             }
             const auto fg = enabled(i) ? ink : Color(ImGuiCol_TextDisabled);

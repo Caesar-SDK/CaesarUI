@@ -1,7 +1,7 @@
 #pragma once
 
 // Portable surface for small controls. No capture, texture or render pass.
-#include <caesarui/preferences.hpp>
+#include <caesarui/glass.hpp>
 #include <imgui.h>
 #include <algorithm>
 #include <cmath>
@@ -35,14 +35,80 @@ inline void Shape(ImDrawList* dl, ImVec2 a, ImVec2 b, float r, ImU32 color, floa
 }
 } // namespace surface_detail
 
+// True means the scope handled this part, including solid, clipped and
+// fallback draws. PaintOn's return value refers only to compositor requests.
+inline bool PaintPart(ImDrawList* dl,ImVec2 a,ImVec2 b,float radius,ImU32 face,
+                      SurfacePart part,float hover=0,float press=0,float coverage=1){
+    const auto* scope=MaterialScope::Current(part);
+    if(!scope)return false;
+    auto base=ImGui::ColorConvertU32ToFloat4(face);
+    base.w=1.f; // GetColorU32 already included style alpha; PaintOn applies it once.
+    SurfaceState state{.hover=hover,.press=press,.base=base,.part=part,.coverage=coverage};
+    scope->frame.PaintOn(dl,a,b,radius/material_detail::scale(scope->frame.dpi),scope->style,state);
+    return true;
+}
+
+// Plain text anchored by the native tooltip window. The caller decides
+// when to open it, including hover delays or clipped table cell checks.
+inline void MaterialTooltip(const char* text,const char* end=nullptr){
+    const bool bound=MaterialScope::Current(SurfacePart::Popup)!=nullptr;
+    if(bound){
+        ImGui::SetNextWindowBgAlpha(0);
+        ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize,0);
+    }
+    if(ImGui::BeginTooltip()){
+        if(bound){
+            const auto a=ImGui::GetWindowPos(),size=ImGui::GetWindowSize();
+            const auto* vp=ImGui::GetMainViewport();
+            auto* dl=ImGui::GetWindowDrawList();
+            dl->PushClipRect(vp->Pos,{vp->Pos.x+vp->Size.x,vp->Pos.y+vp->Size.y},false);
+            PaintPart(dl,a,{a.x+size.x,a.y+size.y},ImGui::GetStyle().PopupRounding,
+                      ImGui::GetColorU32(ImGuiCol_PopupBg),SurfacePart::Popup);
+            dl->PopClipRect();
+        }
+        ImGui::TextUnformatted(text,end);
+        ImGui::EndTooltip();
+    }
+    if(bound)ImGui::PopStyleVar();
+}
+
+// Rectangular state layers (active rows, selection bands, rails) keep
+// their inexpensive flat fill when no material was requested.
+inline void FillPart(ImDrawList* dl,ImVec2 a,ImVec2 b,ImU32 color,float radius,
+                     SurfacePart part=SurfacePart::Selection,float coverage=1.f){
+    if(!PaintPart(dl,a,b,radius,color,part,0,0,coverage))dl->AddRectFilled(a,b,color,radius);
+}
+
+// Pair with ImGui::EndChild, including when clipped. Preserve native child
+// sizing, scrollbars and item navigation. Never draw over the scrollbar.
+inline bool BeginMaterialChild(const char* id,ImVec2 size,ImGuiChildFlags childFlags=0,
+                               ImGuiWindowFlags windowFlags=0){
+    if(!MaterialScope::Current(SurfacePart::Panel) || (windowFlags&ImGuiWindowFlags_NoBackground))
+        return ImGui::BeginChild(id,size,childFlags,windowFlags);
+    auto* parent=ImGui::GetWindowDrawList();
+    const auto lo=parent->GetClipRectMin(),hi=parent->GetClipRectMax();
+    const bool visible=ImGui::BeginChild(id,size,childFlags,windowFlags|ImGuiWindowFlags_NoBackground);
+    if(visible){
+        const auto a=ImGui::GetWindowPos(),wh=ImGui::GetWindowSize();
+        // Draw on the parent's channel before the child list is executed.
+        parent->PushClipRect(lo,hi,true);
+        PaintPart(parent,a,{a.x+wh.x,a.y+wh.y},ImGui::GetStyle().ChildRounding,
+                  ImGui::GetColorU32(ImGuiCol_ChildBg),SurfacePart::Panel);
+        parent->PopClipRect();
+    }
+    return visible;
+}
+
 // Pass screen coordinates, a radius in pixels and colours from GetColorU32()
 // (style alpha already applied). depth=0 removes the cast shadow. This paints
 // only the material. The caller owns layout, clipping, hit testing and text.
 inline void GlassSurface(ImDrawList* dl, ImVec2 a, ImVec2 b, float radius,
                          ImU32 fill, ImU32 border, float hover = 0.f,
-                         float press = 0.f, float depth = 1.f) {
+                         float press = 0.f, float depth = 1.f,
+                         SurfacePart part=SurfacePart::Body,float coverage=1.f) {
     const float w = b.x-a.x, h = b.y-a.y;
     if (!dl || !(w > 0 && h > 0) || ((fill | border) & IM_COL32_A_MASK) == 0) return;
+    if(PaintPart(dl,a,b,radius,fill,part,hover,press,coverage))return;
     const float radiusLimit = .5f * (std::min)(w, h);
     const float r = std::clamp(radius, 0.f, radiusLimit);
     const float s = ImGui::GetFontSize()/16.f;
@@ -101,8 +167,8 @@ inline void GlassSurface(ImDrawList* dl, ImVec2 a, ImVec2 b, float radius,
         const float n = (std::max)(r,1.f);
         const float light = std::clamp((-.55f*nx-.84f*ny)/n,-1.f,1.f);
         const float falloff = light*light*(light > 0 ? 1.f : .56f);
-        const auto coverage = (v.col & IM_COL32_A_MASK) >> IM_COL32_A_SHIFT;
-        v.col = IM_COL32(255,255,255,int(coverage*strength*falloff+.5f));
+        const auto aaCoverage = (v.col & IM_COL32_A_MASK) >> IM_COL32_A_SHIFT;
+        v.col = IM_COL32(255,255,255,int(aaCoverage*strength*falloff+.5f));
     }
     // A narrow glint tracks the pointer along the straight part of the rim.
     if (hover > .001f && w-2*r > 8*s && !ReducedMotion() && ImGui::IsMousePosValid()) {

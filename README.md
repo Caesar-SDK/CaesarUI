@@ -1,6 +1,6 @@
 # CaesarUI 0.2
 
-CaesarUI 是基于 C++20 和 Dear ImGui 的桌面组件库。基础组件只依赖 ImGui。可选 DX11 光学层为卡片和镜片提供实时背景折射。Windows 组件展厅包含 18 个页面，可以直接操作控件、调整主题和检查数据密度。
+CaesarUI 是基于 C++20 和 Dear ImGui 的桌面组件库。基础组件只依赖 ImGui。可选 DX11 光学层为卡片和镜片提供实时背景折射。Windows 组件展厅包含 19 个页面，可以直接操作控件、调整主题和检查数据密度。
 
 [24 秒交互预览](docs/preview/caesarui.mp4) · [浅色首页](docs/preview/overview-light.png) · [可编辑表格](docs/preview/table-zh.png) · [设计分析](docs/LIQUID_GLASS.md) · [组件目录](COMPONENTS.md)
 
@@ -21,7 +21,10 @@ ctest --test-dir build --output-on-failure
 
 - **总览**　拖动风景上的镜片，试用下方六组控件。右上角切换语言、外观和检查器。按 Ctrl+K 搜索，回车进入结果。
 - **数据展示**　点击表头排序，拖动列边缘或标题调整宽度和顺序。双击行或选中后按 F2 重命名。按回车提交，Esc 取消。试试[树形表格](docs/preview/tree-zh.png)、[日历与时间线](docs/preview/calendar-zh.png)和[图表](docs/preview/chart-zh.png)。
-- **材质与动效**　在[材质实验室](docs/preview/material-zh.png)比较六种表面，在动效实验室拖动标尺并中途反向。在[表单](docs/preview/form-zh.png)检查长列表搜索、文本、步进和日期滚轮。
+- **玻璃回归**　分别切换壁纸和内容，检查播放底栏、列表选中态、队列、歌词是否透出了正确的层。[接入与验收](docs/GLASS_REGRESSION.md)
+- **材质实验室**　在[同一组按钮和卡片](docs/preview/materials-zh.png)上比较液态玻璃、磨砂玻璃、亚克力与实色。切换到[参数继承](docs/preview/materials-inheritance.png)，分别编辑应用值和右侧局部值。支持复制 C++ 配置。[API、参数表与桌面亚克力接入](docs/MATERIALS.md)
+- **Windows 桌面**　在材质实验室选择 Windows 桌面，把展厅移到其他窗口上方，调低「底色占比」观察系统合成。Windows 11 22H2 及以上且启用透明效果时可用，失焦或系统限制时效果可能变实。
+- **动效**　在动效实验室拖动标尺并中途反向。在[表单](docs/preview/form-zh.png)检查长列表搜索、文本、步进和日期滚轮。
 
 ## 嵌入已有应用
 
@@ -76,4 +79,4 @@ struct Settings {
 
 ## Android gallery
 
-The standalone [Android component gallery](examples/android/README.md) follows the same 18-page catalog. It uses native touch and text input; its layered glass is an Android variant, not the Windows DX11 renderer.
+The [Android NDK gallery](examples/android/README.md) runs the same 19 C++ / Dear ImGui pages as Windows, packaged only for arm64-v8a. The OpenGL ES 3 renderer uses the shared material and refraction math; Android supplies touch, the input method, and optional tilt. Windows desktop composition remains Windows-only.

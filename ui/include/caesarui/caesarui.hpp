@@ -2,6 +2,7 @@
 // Complete portable UI. The DX11 backend remains optional.
 #include <caesarui/design.hpp>
 #include <caesarui/card.hpp>
+#include <caesarui/glass.hpp>
 #include <caesarui/components.hpp>
 #include <caesarui/surface.hpp>
 #include <caesarui/icons.hpp>

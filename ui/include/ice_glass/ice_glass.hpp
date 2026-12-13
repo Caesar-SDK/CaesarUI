@@ -109,6 +109,14 @@ struct Surface {
 // Returning false uses the portable ImDrawList fallback. Never block in a sink.
 using SurfaceSink=bool(*)(void*,const Surface&);
 
+// Optional bridge for hosts that bind a shared painter around legacy
+// controls. Keep this header usable by standalone C++17 applications.
+enum class SurfacePart { All, Body, Panel, Track, Thumb, Selection, Action, Popup };
+namespace detail {
+using PartPaint=bool(*)(SurfacePart,ImVec2,ImVec2,float,ImU32,float,float,bool,bool);
+inline thread_local PartPaint paintPart=nullptr;
+}
+
 class Theme {
     struct State { Spring hover, press, slide; bool placed=false; int frame=0; };
     std::unordered_map<ImGuiID,State> state_;
@@ -185,16 +193,17 @@ public:
     // Public primitive for an app-owned card, popover, status chip, or custom control.
     // Call before painting its content. On non-overlapping custom shapes the DX11 sink can use one backdrop texture.
     void surface(ImVec2 a,ImVec2 b,float radius=12,Tone tone=Tone::Neutral,
-                 float hover=0,float press=0,float frost=.48f) const {
+                 float hover=0,float press=0,float frost=.48f,SurfacePart part=SurfacePart::Body) const {
         if (!(a.x<b.x && a.y<b.y) || !std::isfinite(b.x-a.x) || !std::isfinite(b.y-a.y) ||
             !ImGui::IsRectVisible(a,b)) return;
         const float r=std::clamp(std::isfinite(radius)?radius*scale_:0.f,0.f,.5f*(std::min)(b.x-a.x,b.y-a.y));
         auto* draw=ImGui::GetWindowDrawList();
         const auto paper=ImGui::ColorConvertU32ToFloat4(p_.surface);
         const bool light=paper.x+paper.y+paper.z>1.5f;
-        if (try_surface(a,b,r/scale_,tone,hover,press,frost,-1,1,1,light?1.f:0.f)) return;
         const auto base=tone==Tone::Accent?p_.active:tone==Tone::Danger?
             (light?IM_COL32(255,225,229,255):IM_COL32(107,44,66,255)):p_.field;
+        if(detail::paintPart && detail::paintPart(part,a,b,r,base,hover,press,reduce_,high_contrast()))return;
+        if (try_surface(a,b,r/scale_,tone,hover,press,frost,-1,1,1,light?1.f:0.f)) return;
         draw->AddRectFilled(a,b,alpha(base),r);
         const float h=std::clamp(hover,0.f,1.f), q=std::clamp(press,0.f,1.f);
         if (h>0 && tone==Tone::Neutral) draw->AddRectFilled(a,b,alpha(p_.hover,h),r);
@@ -226,7 +235,7 @@ public:
         step(s,ImGui::IsItemActive(),ImGui::IsItemHovered()||ImGui::IsItemFocused());
         const float h=std::clamp(s.hover.x,0.f,1.f), q=reduce_?0.f:std::clamp(s.press.x,-.18f,1.12f);
         const float d=reduce_?0.f:(q*1.2f-h*.65f)*scale_;
-        surface({a.x+d,a.y+d},{b.x-d,b.y-d},11,tone,h,q,tone==Tone::Accent?.67f:.46f);
+        surface({a.x+d,a.y+d},{b.x-d,b.y-d},11,tone,h,q,tone==Tone::Accent?.67f:.46f,tone==Tone::Neutral?SurfacePart::Body:SurfacePart::Action);
         centered(a,b,label,p_.text); focus(a,b,11*scale_,ImGui::IsItemFocused());
         return fire;
     }
@@ -242,15 +251,18 @@ public:
         if(!s.placed) {s.slide.x=target;s.placed=true;}
         s.slide.tick(target,dt_,reduce_,29,.73f);
         const ImVec2 a=ImGui::GetItemRectMin(),b{a.x+w,a.y+h};
-        surface(a,b,14,*value?Tone::Accent:Tone::Neutral,std::clamp(s.hover.x,0.f,1.f));
+        surface(a,b,14,*value?Tone::Accent:Tone::Neutral,std::clamp(s.hover.x,0.f,1.f),0,.48f,SurfacePart::Track);
         const float t=std::clamp(s.slide.x,-.05f,1.05f),center=a.x+(13.5f+21*t)*scale_;
         auto* draw=ImGui::GetWindowDrawList();
         const float travel=reduce_?0.f:std::clamp(std::abs(s.slide.v)*.08f+.42f*s.press.x,0.f,1.f);
         const float rx=(10.f+2.f*travel)*scale_, ry=(10.f+.5f*travel)*scale_;
         const ImVec2 knobA{center-rx,a.y+h*.5f-ry}, knobB{center+rx,a.y+h*.5f+ry};
-        if (!high_contrast()) draw->AddRectFilled({knobA.x,knobA.y+scale_},{knobB.x,knobB.y+scale_},
-                                                   alpha(IM_COL32_BLACK,.17f),ry);
-        draw->AddRectFilled(knobA,knobB,alpha(*value?p_.ice:p_.text),ry);
+        const auto knob=*value?p_.ice:p_.text;
+        if(!detail::paintPart || !detail::paintPart(SurfacePart::Thumb,knobA,knobB,ry,knob,s.hover.x,s.press.x,reduce_,high_contrast())){
+            if(!high_contrast())draw->AddRectFilled({knobA.x,knobA.y+scale_},{knobB.x,knobB.y+scale_},
+                                                    alpha(IM_COL32_BLACK,.17f),ry);
+            draw->AddRectFilled(knobA,knobB,alpha(knob),ry);
+        }
         if(text.x>0) centered({b.x+8*scale_,a.y},{b.x+8*scale_+text.x,b.y},label,p_.text);
         focus(a,ImGui::GetItemRectMax(),14*scale_,ImGui::IsItemFocused());
         return fire;
@@ -268,7 +280,7 @@ public:
         if(!s.placed) {s.slide.x=target;s.placed=true;}
         s.slide.tick(target,dt_,reduce_,31,.78f);
         const float k=std::clamp(s.slide.x,0.f,1.f);
-        surface(a,b,6,*value?Tone::Accent:Tone::Neutral,std::clamp(s.hover.x,0.f,1.f));
+        surface(a,b,6,*value?Tone::Accent:Tone::Neutral,std::clamp(s.hover.x,0.f,1.f),0,.48f,SurfacePart::Selection);
         auto* draw=ImGui::GetWindowDrawList();
         const ImVec2 pa{a.x+5*scale_,a.y+11*scale_}, mid{a.x+9*scale_,a.y+15*scale_}, end{a.x+17*scale_,a.y+7*scale_};
         const auto lerp=[](ImVec2 a,ImVec2 b,float f){return ImVec2{a.x+(b.x-a.x)*f,a.y+(b.y-a.y)*f};};
@@ -290,7 +302,14 @@ public:
         if(!s.placed) {s.slide.x=fraction;s.placed=true;}
         s.slide.tick(fraction,dt_,reduce_,22,.87f);
         // Preserve the accessibility/hover behavior of the stock progress widget.
+        const auto a=ImGui::GetCursorScreenPos(),avail=ImGui::GetContentRegionAvail();
+        const ImVec2 b{a.x+(size.x<0?(std::max)(4.f,avail.x+size.x):size.x==0?ImGui::CalcItemWidth():size.x),
+                       a.y+(size.y<0?(std::max)(4.f,avail.y+size.y):size.y==0?ImGui::GetFrameHeight():size.y)};
+        const bool painted=detail::paintPart && detail::paintPart(SurfacePart::Track,a,b,
+            ImGui::GetStyle().FrameRounding,p_.field,0,0,reduce_,high_contrast());
+        if(painted)ImGui::PushStyleColor(ImGuiCol_FrameBg,ImVec4(0,0,0,0));
         ImGui::ProgressBar(std::clamp(s.slide.x,0.f,1.f),size,overlay);
+        if(painted)ImGui::PopStyleColor();
     }
     // Equal-width segments. Caller owns the selected index; keyboard/tab targets remain fixed.
     bool segmented(const char* id,int* selected,const char* const* labels,int count,float cell=88,float height=36) {
@@ -298,7 +317,7 @@ public:
         ImGui::PushID(id);
         const ImVec2 a=ImGui::GetCursorScreenPos();
         cell*=scale_; height*=scale_;
-        surface(a,{a.x+cell*count,a.y+height},height/(2*scale_),Tone::Neutral,0,0,.35f);
+        surface(a,{a.x+cell*count,a.y+height},height/(2*scale_),Tone::Neutral,0,0,.35f,SurfacePart::Track);
         bool changed=false;
         bool focused[24]{};
         for(int i=0;i<count;i++) {
@@ -317,7 +336,7 @@ public:
         const float pad=3*scale_,stretch=reduce_?0.f:(std::min)(pad*.75f,std::abs(s.slide.v)*scale_*.16f);
         surface({(std::max)(a.x,x+pad-stretch),a.y+pad},
                 {(std::min)(a.x+cell*count,x+cell-pad+stretch),a.y+height-pad},
-                (height-2*pad)/(2*scale_),Tone::Accent,.33f);
+                (height-2*pad)/(2*scale_),Tone::Accent,.33f,0,.48f,SurfacePart::Selection);
         for(int i=0;i<count;i++) {
             const ImVec2 c{a.x+i*cell,a.y},d{c.x+cell,c.y+height};
             centered(c,d,labels[i],*selected==i?p_.text:p_.muted);

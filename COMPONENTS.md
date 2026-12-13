@@ -8,6 +8,8 @@
 | --- | --- | --- |
 | 主题与尺寸 | [Design](ui/include/caesarui/design.hpp) | 明暗、跟随系统、高对比、自定义强调色，三档密度，字体角色、间距与减少动效。宿主提供字体和系统主题信息 |
 | 玻璃表面 | [GlassSurface](ui/include/caesarui/surface.hpp) | 通过 ImDrawList 绘制渐变、高光、轮廓与阴影，适合按钮、轨道和小浮层 |
+| 共享材质 | [MaterialTable、SurfaceStyle](ui/include/caesarui/materials.hpp) | 四个预设，按字段继承。Button、draw_card、interactive_card、BeginPopover 和 BeginMenuPopover 共用[表面绘制入口](ui/include/caesarui/glass.hpp)。[接入示例](docs/MATERIALS.md) |
+| 背景来源 | [GlassCompositor](ui/include/caesarui/dx11_glass.hpp)、[DesktopAcrylic](ui/include/caesarui/win32_acrylic.hpp) | DX11 读取原始背景或已绘制内容。Windows 桌面亚克力使用系统合成。支持高对比度和无后端备用样式。[玻璃回归](docs/GLASS_REGRESSION.md) |
 | 卡片 | [draw_card、interactive_card](ui/include/caesarui/card.hpp) | 实色、半透明、磨砂、液态、亚克力、浮起六种材质。可选 [DX11](ui/include/ice_glass/dx11.hpp) 背景折射，重叠镜片共享同一底图 |
 | 基础按钮 | [Button](ui/include/caesarui/components.hpp) | 普通、主、次、描边、透明、文字、危险七种样式。支持三档尺寸、图标、禁用、加载、全宽与按压拖动 |
 | 图标 | [DrawIcon、IconButton](ui/include/caesarui/icons.hpp) | 矢量线条图标、提示文字、选中态。无需额外图标字体 |
@@ -55,3 +57,11 @@
 | 4.9 业务 | 网络质量、视频视图与控制、缩放画布、图片标注、任务与下载队列、连接码、二维码、活动记录 |
 
 实施顺序见[路线图](ROADMAP.md)。
+
+### DateReel selection lens
+
+The glass selection band has an uncolored clear center by default.
+Set DateReelOptions::selectionTint only if this wheel needs an explicit tint. Solid and
+high-contrast styles keep their opaque selection band. The pressed band grows
+and refracts the glyphs crossing its rim while the centre stays sharp. A vertical
+drag previews discrete detents; release commits once without inertia.

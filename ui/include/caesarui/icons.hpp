@@ -9,7 +9,8 @@ enum class Icon {
     Grid, Layers, Pointer, Toggle, Compass, Layout, Bell, Table, Activity,
     Droplet, Chart, Palette, Panels, Gauge, Accessibility, Monitor, Terminal,
     Blocks, Sidebar, Inspector, Sun, Moon, ArrowRight, ArrowUpRight, Plus,
-    Minus, Check, Close, Star, Refresh, Copy, ChevronDown, Globe, Heart, Play
+    Minus, Check, Close, Star, Refresh, Copy, ChevronDown, Globe, Heart, Play,
+    Settings, Playback, Typography, Image, Album, Artist, Pause, Link
 };
 
 inline void DrawIcon(ImDrawList* d, Icon glyph, ImVec2 center, float size, ImU32 color) {
@@ -97,6 +98,54 @@ inline void DrawIcon(ImDrawList* d, Icon glyph, ImVec2 center, float size, ImU32
         d->PathLineTo(p(12,21));d->PathBezierCubicCurveTo(p(-10,6),p(10,-1),p(12,8));
         d->PathBezierCubicCurveTo(p(14,-1),p(34,6),p(12,21));d->PathStroke(color,0,lw);break;
     case Icon::Play: stroke({{7,3},{21,12},{7,21}},true);break;
+    case Icon::Settings: {
+        // Six broad teeth read as a gear, even in a compact 19-unit sidebar.
+        constexpr float tau=6.28318530718f;
+        for(int tooth=0;tooth<6;++tooth){
+            const float a=float(tooth)*tau/6.f-1.57079632679f;
+            const auto vertex=[&](float angle,float radius){
+                d->PathLineTo(p(12+radius*std::cos(a+angle),12+radius*std::sin(a+angle)));
+            };
+            vertex(-.49f,7.9f);vertex(-.29f,7.9f);vertex(-.21f,10.25f);
+            vertex(.21f,10.25f);vertex(.29f,7.9f);vertex(.49f,7.9f);
+        }
+        d->PathStroke(color,ImDrawFlags_Closed,lw);
+        circle(12,12,3.15f);break;
+    }
+    case Icon::Playback:
+        circle(12,12,9.45f);
+        d->AddTriangleFilled(p(9.8f,7.7f),p(16.35f,12),p(9.8f,16.3f),color);break;
+    case Icon::Typography:
+        stroke({{2.5f,19.5f},{8.9f,4},{15.35f,19.5f}});
+        line(5,14.15f,12.9f,14.15f);
+        line(15.1f,10.35f,21.7f,10.35f);line(18.4f,10.35f,18.4f,19.5f);
+        break;
+    case Icon::Image:
+        rect(2.4f,4,21.6f,20,2.8f);dot(15.75f,8.85f,1.75f);
+        stroke({{4.8f,16.8f},{8.55f,12.7f},{12.6f,16.8f},{15.1f,14.25f},{18.9f,16.8f}});break;
+    case Icon::Album:
+        circle(12,12,9.55f);circle(12,12,2.85f);
+        d->PathArcTo(center,6.45f*u,3.52f,4.41f);d->PathStroke(color,0,lw);
+        d->PathArcTo(center,6.45f*u,.38f,1.27f);d->PathStroke(color,0,lw);break;
+    case Icon::Artist:
+        circle(8.25f,7.15f,3.35f);
+        d->PathLineTo(p(2.8f,19.5f));
+        d->PathBezierCubicCurveTo(p(2.8f,12.45f),p(11.15f,11.95f),p(13.35f,17.35f));
+        d->PathStroke(color,0,lw);
+        line(17.25f,16,17.25f,6.2f);stroke({{17.25f,6.2f},{21.2f,7.1f},{21.2f,10.05f}});
+        d->AddEllipseFilled(p(15.4f,16.4f),{2.65f*u,1.9f*u},color,-.34f,20);break;
+    case Icon::Pause:
+        d->AddRectFilled(p(6.1f,4.6f),p(10.15f,19.4f),color,1.12f*u);
+        d->AddRectFilled(p(13.85f,4.6f),p(17.9f,19.4f),color,1.12f*u);break;
+    case Icon::Link:
+        d->PathLineTo(p(9.9f,8.2f));
+        d->PathLineTo(p(13.9f,4.2f));
+        d->PathBezierCubicCurveTo(p(18,0.1f),p(23.9f,6),p(19.8f,10.1f));
+        d->PathLineTo(p(15.8f,14.1f));d->PathStroke(color,0,lw);
+        d->PathLineTo(p(14.1f,15.8f));d->PathLineTo(p(10.1f,19.8f));
+        d->PathBezierCubicCurveTo(p(6,23.9f),p(.1f,18),p(4.2f,13.9f));
+        d->PathLineTo(p(8.2f,9.9f));d->PathStroke(color,0,lw);
+        line(9.4f,14.6f,14.6f,9.4f);break;
     }
 }
 
@@ -112,14 +161,15 @@ inline bool IconButton(const char* id, Icon glyph, const char* tooltip=nullptr, 
     float t=Motion("hover",hot?1.f:0.f,ReducedMotion()),k=Motion("down",down?1.f:0.f,ReducedMotion());
     ImGui::PopID();
     auto* dl=ImGui::GetWindowDrawList();
-    if (filled || selected || HighContrast())
+    if (filled || selected || HighContrast() || (t+k>0 && MaterialScope::Current()))
         GlassSurface(dl,a,b,h*.5f,ImGui::GetColorU32(selected?ImGuiCol_Header:ImGuiCol_FrameBg),
-                     ImGui::GetColorU32(ImGuiCol_Border,HighContrast()?1.f:.50f),t,k,.52f);
+                     ImGui::GetColorU32(ImGuiCol_Border,HighContrast()?1.f:.50f),t,k,.52f,
+                     selected?SurfacePart::Selection:SurfacePart::Body,filled||selected||HighContrast()?1.f:(std::max)(t,k));
     else if(t+k>0)
         dl->AddCircleFilled({a.x+h*.5f,a.y+h*.5f},h*.5f,ImGui::GetColorU32(ImGuiCol_ButtonHovered,t*.8f+k*.2f));
     DrawIcon(dl,glyph,{a.x+h*.5f,a.y+h*.5f},h*(ReducedMotion()?.5f:.5f-.04f*k),
              ImGui::GetColorU32(selected?ImGuiCol_CheckMark:ImGuiCol_Text));
-    if (Any(tooltip)) ImGui::SetItemTooltip("%s",tooltip);
+    if (Any(tooltip) && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) MaterialTooltip(tooltip);
     return hit;
 }
 } // namespace caesarui

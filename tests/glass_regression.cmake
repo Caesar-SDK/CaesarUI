@@ -1,0 +1,18 @@
+file(MAKE_DIRECTORY "${OUT}")
+set(names base content wall bypass pointer)
+set(flags 0 1 2 4 16)
+foreach(index RANGE 0 4)
+  list(GET names ${index} name)
+  list(GET flags ${index} flag)
+  execute_process(COMMAND "${GALLERY}" --glass-layer-smoke
+    "${OUT}/start.bmp" "${OUT}/${name}.bmp" "${SCALE}" "${flag}" "${OUT}/${name}-regions.txt"
+    RESULT_VARIABLE result TIMEOUT 20)
+  if(NOT result STREQUAL "0")
+    message(FATAL_ERROR "Glass fixture ${name} failed: ${result}")
+  endif()
+endforeach()
+file(RENAME "${OUT}/base-regions.txt" "${OUT}/regions.txt")
+execute_process(COMMAND "${CHECK}" "${OUT}" RESULT_VARIABLE result TIMEOUT 15)
+if(NOT result STREQUAL "0")
+  message(FATAL_ERROR "Glass coverage check failed: ${result}")
+endif()

@@ -80,6 +80,18 @@ int main() {
     require(current==1,"segment arrow navigation");
     key(ImGuiKey_End);
     require(current==2,"segment end key");
+    const auto below=[&](float t) { return ImVec2{segments.at(t).x,segments.b.y+48}; };
+    const int beforeOutside=edits;
+    down(segments.at(.84f)); move(below(.84f)); move(below(.15f));
+    require(current==2 && edits==beforeOutside,"off-bar drag only previews before release");
+    up(); wait(3);
+    require(current==0 && edits==beforeOutside+1,"release below commits to projected segment once");
+    down(below(.15f)); move(segments.at(.84f)); up();
+    require(current==0,"drag starting outside must not steal the pointer");
+    down(segments.at(.15f)); move(below(.84f));
+    io.AddMousePosEvent(-FLT_MAX,-FLT_MAX); up();
+    require(current==0 && edits==beforeOutside+1,"cancelled drag must not commit");
+    click(segments.at(.84f));
     click(slider.at(.8f)); wait(2);
     require(value>25 && value<34,"slider click");
     key(ImGuiKey_Home);

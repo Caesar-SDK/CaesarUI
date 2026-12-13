@@ -7,6 +7,7 @@
 // current ImGui window's storage. No texture uploads or global widget registry.
 #include <ice_glass/ice_glass.hpp>
 #include <caesarui/surface.hpp>
+#include <caesarui/glass.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -105,11 +106,11 @@ inline float Motion(const char* key, float target, bool reduced, float frequency
 }
 // Keep ImGui's keyboard activation and tab order. Replace only its rectangular
 // navigation outline so the visible focus ring follows the painted control.
-inline bool Target(const char* label, ImVec2 size) {
+inline bool Target(const char* label, ImVec2 size, bool hoverCursor = true) {
     ImGui::PushStyleColor(ImGuiCol_NavCursor,ImVec4(0,0,0,0));
     const bool hit = ImGui::InvisibleButton(label,size,ImGuiButtonFlags_EnableNav);
     ImGui::PopStyleColor();
-    if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    if (hoverCursor && ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     return hit;
 }
 inline void FocusRing(ImVec2 a, ImVec2 b, float radius) {
@@ -131,7 +132,8 @@ inline void Spinner(ImVec2 center, float r, ImU32 tint, bool reduced) {
 
 // A bounded spring follows the hand while pressed. The hit target, layout and
 // tab order stay fixed, including when the user drags off the button to cancel.
-inline bool Button(const char* label, ButtonOptions o = {}) {
+namespace component_detail {
+inline bool ButtonImpl(const char* label,ButtonOptions o,const GlassSurfaces* frame,const SurfaceStyle* style) {
     using namespace component_detail;
     const float s = Scale();
     const float pad = s * (o.size == Size::Small ? 12.f : o.size == Size::Large ? 24.f : 16.f);
@@ -143,11 +145,14 @@ inline bool Button(const char* label, ButtonOptions o = {}) {
     const float w = (std::max)(1.f, std::round(o.fullWidth ? ImGui::GetContentRegionAvail().x :
         o.width > 0 ? o.width : (std::max)(content + pad * 2, h)));
     const bool inert = o.disabled || o.loading;
+    const bool action=o.variant==ButtonVariant::Primary || o.variant==ButtonVariant::Danger;
+    const auto* scoped=frame?nullptr:MaterialScope::Current(action?SurfacePart::Action:SurfacePart::Body);
+    if(!frame && scoped){frame=&scoped->frame;style=&scoped->style;}
     ImGui::BeginDisabled(inert);
     const bool fired = Target(label, {w,h});
     if (ImGui::IsItemVisible()) {
         const bool hot = ImGui::IsItemHovered(), held = ImGui::IsItemActive();
-        const bool reduced = o.reducedMotion || ReducedMotion();
+        const bool reduced = o.reducedMotion || ReducedMotion() || (frame && frame->reduced);
         const bool flat = o.variant == ButtonVariant::Ghost || o.variant == ButtonVariant::Text;
         const bool solid = o.variant == ButtonVariant::Primary || o.variant == ButtonVariant::Danger;
         const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
@@ -190,7 +195,15 @@ inline bool Button(const char* label, ButtonOptions o = {}) {
             if (o.variant == ButtonVariant::Text) fg = link;
             bg = Fade(fg, hover*.08f + press*.09f);
         }
-        if (flat) dl->AddRectFilled(tl,br,Paint(bg),radius);
+        if (frame && style && (!flat || !scoped || press+hover>.001f)) {
+            SurfaceState state{hover,press,false,inert,reduced,ImGuiCol_Button};
+            if(solid){
+                state.base=o.variant==ButtonVariant::Danger?Status(Severity::Error):AccentColor();
+                state.part=SurfacePart::Action;
+            }
+            if(flat && scoped)state.coverage=(std::max)(hover,press);
+            frame->Paint(tl,br,radius/material_detail::scale(frame->dpi),*style,state);
+        } else if (flat) dl->AddRectFilled(tl,br,Paint(bg),radius);
         else {
             if (HighContrast()) edge = Color(ImGuiCol_Border);
             GlassSurface(dl,tl,br,radius,Paint(bg),Paint(edge),hover,press,
@@ -210,6 +223,14 @@ inline bool Button(const char* label, ButtonOptions o = {}) {
     return !inert && fired;
 }
 
+} // namespace component_detail
+inline bool Button(const char* label,ButtonOptions o={}){
+    return component_detail::ButtonImpl(label,o,nullptr,nullptr);
+}
+inline bool Button(const char* label,ButtonOptions o,const GlassSurfaces& frame,const SurfaceStyle& style){
+    return component_detail::ButtonImpl(label,o,&frame,&style);
+}
+
 // Status text stays still, even when several badges appear in one row.
 inline void Badge(const char* label, Severity severity = Severity::Neutral, bool dot = true) {
     using namespace component_detail;
@@ -222,7 +243,7 @@ inline void Badge(const char* label, Severity severity = Severity::Neutral, bool
     auto* dl = ImGui::GetWindowDrawList();
     const auto tint = Status(severity);
     const auto ink = Mix(tint,Color(ImGuiCol_Text),severity == Severity::Neutral ? .55f : .22f);
-    GlassSurface(dl,a,b,r,Paint(Fade(tint,.10f)),Paint(Fade(tint,HighContrast()?1.f:.22f)),0,0,0);
+    GlassSurface(dl,a,b,r,Paint(MaterialScope::Current()?Mix(Color(ImGuiCol_FrameBg),tint,.12f):Fade(tint,.10f)),Paint(Fade(tint,HighContrast()?1.f:.22f)),0,0,0);
     if (dot) {
         const ImVec2 center{a.x+13*s,cy};
         if (!HighContrast()) dl->AddCircleFilled(center,5.4f*s,Paint(Fade(tint,.15f)));
@@ -271,7 +292,7 @@ inline bool Switch(const char* label, bool& value, bool disabled = false, bool r
         const auto edge = HighContrast() ? Color(ImGuiCol_Border) :
             Fade(Mix(Color(ImGuiCol_Border),on,u),.85f);
         auto* dl = ImGui::GetWindowDrawList();
-        GlassSurface(dl,a,b,h*.5f,Paint(trackFill),Paint(edge),over,press,0);
+        GlassSurface(dl,a,b,h*.5f,Paint(trackFill),Paint(edge),over,press,0,SurfacePart::Track);
         const float crossing = reduced ? 0.f : (std::max)(4*u*(1-u),press*.65f);
         const float rx = (h*.5f-3*s) * (1+.43f*crossing);
         const float ry = (h*.5f-3*s) * (1+.29f*crossing);
@@ -279,7 +300,7 @@ inline bool Switch(const char* label, bool& value, bool disabled = false, bool r
         const auto knob = HighContrast() ? Ink(trackFill) :
             Fade(Mix(ImVec4(1,1,1,1),trackFill,.38f*crossing),1-.28f*crossing);
         const auto rim = HighContrast() ? knob : Fade(ImVec4(1,1,1,1),.64f+.25f*crossing);
-        GlassSurface(dl,{x-rx,cy-ry},{x+rx,cy+ry},ry,Paint(knob),Paint(rim),over,press,1.25f);
+        GlassSurface(dl,{x-rx,cy-ry},{x+rx,cy+ry},ry,Paint(knob),Paint(rim),over,press,1.25f,SurfacePart::Thumb);
         FocusRing(a,b,h*.5f);
         if (text.x > 0) TextAt({b.x+12*s,cy-text.y*.5f},Paint(ink),label,End(label));
     }
@@ -316,7 +337,7 @@ inline bool Choice(const char* label, bool selected, bool radio, bool disabled, 
             Mix(Mix(Color(ImGuiCol_Border),Color(ImGuiCol_Text),.2f),accent,(std::max)(hover*.5f,t));
         auto* dl = ImGui::GetWindowDrawList();
         GlassSurface(dl,{a.x-d,a.y-d},{b.x+d,b.y+d},radius+d,
-                     Paint(Mix(face,accent,t)),Paint(edge),hover,press,.65f);
+                     Paint(Mix(face,accent,t)),Paint(edge),hover,press,.65f,SurfacePart::Selection);
         if (t > .01f) {
             const ImU32 mark = Paint(Fade(Ink(accent),t));
             if (radio) dl->AddCircleFilled(c,4.3f*s*t,mark);
@@ -470,7 +491,7 @@ inline bool InputText(const char* label, std::string& value, InputOptions o = {}
             const ImVec2 lo{center.x-r,center.y-r}, hi{center.x+r,center.y+r};
             const auto ink = Mix(Color(ImGuiCol_TextDisabled),Color(ImGuiCol_Text),.55f+.45f*hover);
             const auto face = Mix(Color(ImGuiCol_FrameBg),Color(ImGuiCol_Text),.08f+.08f*hover+.04f*pressed);
-            GlassSurface(dl,lo,hi,r,Paint(Fade(face,drop)),Paint(Fade(ink,drop*.2f)),hover,pressed,.52f);
+            GlassSurface(dl,lo,hi,r,Paint(Fade(face,drop)),Paint(Fade(ink,drop*.2f)),hover,pressed,.52f,SurfacePart::Thumb,drop);
             TrailingIcon(center,o.password,reveal,Paint(Fade(ink,drop)),s*(.7f+.3f*drop));
             if (actionable) FocusRing(lo,hi,r);
         }
@@ -489,7 +510,8 @@ inline bool InputText(const char* label, std::string& value, InputOptions o = {}
             const auto glow = HighContrast() ? focus : Fade(tint,.16f*active);
             dl->AddRect({a.x-2.5f*s,a.y-2.5f*s},{b.x+2.5f*s,b.y+2.5f*s},Paint(glow),radius+2.5f*s,0,2.5f*s);
         }
-        dl->AddRect(a,b,Paint(tint),radius,0,stroke);
+        if(!MaterialScope::Current()||active>.01f||warning>.01f||hover>.01f)
+            dl->AddRect(a,b,Paint(tint),radius,0,stroke);
     }
     if (error || Any(o.help)) {
         const auto help = Mix(Color(ImGuiCol_TextDisabled),Color(ImGuiCol_Text),.24f);
@@ -541,19 +563,21 @@ inline DialogResult ConfirmDialog(const char* title, const char* message,
     ImGui::SetNextWindowSizeConstraints({width,0.f},{width,maxHeight});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(inset,inset));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,radius);
+    const bool styled=MaterialScope::Current(SurfacePart::Popup)!=nullptr;
     const bool open = ImGui::BeginPopupModal(title,nullptr,ImGuiWindowFlags_NoTitleBar |
+        (styled?ImGuiWindowFlags_NoBackground:0) |
         ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
     ImGui::PopStyleVar(2);
     if (!open) return DialogResult::None;
 
     // Preserve the native frame and scrollbar for long messages.
-    if (ImGui::GetScrollMaxY() <= 0 && !HighContrast()) {
+    if (styled || (ImGui::GetScrollMaxY() <= 0 && !HighContrast())) {
         auto* dl = ImGui::GetWindowDrawList();
         const auto p = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
         const auto lo = viewport->WorkPos, work = viewport->WorkSize;
         dl->PushClipRect(lo,{lo.x+work.x,lo.y+work.y},false);
         GlassSurface(dl,p,{p.x+size.x,p.y+size.y},radius,Paint(Color(ImGuiCol_PopupBg)),
-                     Paint(Color(ImGuiCol_Border)),0,0,2);
+                     Paint(Color(ImGuiCol_Border)),0,0,2,SurfacePart::Popup);
         dl->PopClipRect();
     }
     ImGui::PushTextWrapPos(0.f);

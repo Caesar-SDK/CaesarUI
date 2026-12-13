@@ -172,6 +172,63 @@ int main() {
         CHECK_HR(ramp.Draw(ctx.Get(), rt.Get(), srv.Get(), w, h, &sphere, 1));
         CHECK_HR(read(54,50,center));
         REQUIRE((center & 255) >= 95 && (center & 255) < 127);
+        // A configured lens has no implicit dome. The zero-strength
+        // controls leave the ramp untouched, including the optical centre.
+        Coating clear{0,0,0,0};
+        CHECK_HR(ramp.DrawSurfaces(ctx.Get(),rt.Get(),srv.Get(),w,h,&sphere,1,false,0,&clear,false));
+        CHECK_HR(read(54,50,center));
+        REQUIRE((center&255)>=86 && (center&255)<=90);
+        Lens local=test;
+        local.clipRight=120;
+        local.pointerBend=9;
+        local.pointerRadius=30;
+        local.mouseX=22;
+        local.mouseY=39;
+        CHECK_HR(ramp.DrawSurfaces(ctx.Get(),rt.Get(),srv.Get(),w,h,&local,1,false,0,&clear,false));
+        CHECK_HR(read(22,50,edge));
+        CHECK_HR(read(70,50,center));
+        CHECK_HR(read(117,50,clipped));
+        REQUIRE(((edge>>8)&255)<110);
+        REQUIRE((center&255)>=127 && (center&255)<=130);
+        REQUIRE((clipped&255)>=247);
+        // A clear selection lens must preserve the actual target at its
+        // centre even if its sample source is a different image.
+        Lens rim=test;
+        rim.style=-1.f;
+        rim.bend=20.f;
+        ctx->ClearRenderTargetView(rt.Get(), red);
+        CHECK_HR(ramp.DrawSurfaces(ctx.Get(),rt.Get(),srv.Get(),w,h,&rim,1,false,0,&clear,false));
+        CHECK_HR(read(70,50,center));
+        CHECK_HR(read(22,50,edge));
+        CHECK_HR(read(35,50,clipped));
+        REQUIRE(center==redRGBA && clipped==redRGBA);
+        REQUIRE(edge!=redRGBA && (edge&255)>20);
+        std::uint32_t fringe, justInside, outside;
+        CHECK_HR(read(70,14,fringe));
+        CHECK_HR(read(70,15,justInside));
+        CHECK_HR(read(70,13,outside));
+        REQUIRE(outside==redRGBA && (fringe&255u)<245u && (fringe&255u)>(justInside&255u));
+        // Vertical ramp: the exposed lower rim samples below the track,
+        // not farther up into it. Centre still preserves the actual target.
+        CHECK_HR(read(70,82,edge));
+        REQUIRE(edge!=redRGBA);
+        const auto inwardGreen=(edge>>8)&255u;
+        rim.style=-8.f; // edge-only, with a 7 px lower overhang
+        ctx->ClearRenderTargetView(rt.Get(), red);
+        CHECK_HR(ramp.DrawSurfaces(ctx.Get(),rt.Get(),srv.Get(),w,h,&rim,1,false,0,&clear,false));
+        CHECK_HR(read(70,82,edge));
+        CHECK_HR(read(70,50,center));
+        REQUIRE(((edge>>8)&255u)>inwardGreen+15u && center==redRGBA);
+        // A desktop surface removes the existing opaque red only inside
+        // the rounded contour. The output must be premultiplied, even
+        // with no wallpaper SRV. This runs on WARP without a desktop.
+        Coating halfGreen{0,1,0,.5f};
+        ctx->ClearRenderTargetView(rt.Get(),red);
+        CHECK_HR(ramp.DrawSurfaces(ctx.Get(),rt.Get(),nullptr,w,h,&test,1,false,0,&halfGreen,true));
+        CHECK_HR(read(70,50,center));
+        CHECK_HR(read(20,15,edge));
+        CHECK_HR(read(88,50,clipped));
+        REQUIRE(center==0x80008000u && edge==redRGBA && clipped==redRGBA);
         test.opacity = .5f;
         ctx->ClearRenderTargetView(rt.Get(), red);
         CHECK_HR(ramp.Draw(ctx.Get(), rt.Get(), srv.Get(), w, h, &test, 1));

@@ -66,7 +66,7 @@ struct TableCell {
         table_detail::Label(value,{origin.x+inset,MidY()},width-inset,ink?ink:ImGui::GetColorU32(ImGuiCol_Text),right);
         if (hovered && value && ImGui::CalcTextSize(value).x>width-inset &&
             ImGui::IsMouseHoveringRect(origin,{origin.x+width,origin.y+height}))
-            ImGui::SetTooltip("%s",value);
+            MaterialTooltip(value);
     }
     void Status(const char* label, Severity tone) const {
         const float s=component_detail::Scale();
@@ -100,10 +100,15 @@ struct TableCell {
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,(std::max)(1.f,s));
         ImGui::PushStyleColor(ImGuiCol_Border,ImGui::GetStyleColorVec4(ImGuiCol_NavCursor));
         ImGui::SetCursorScreenPos({origin.x+inset,MidY()-ImGui::GetFrameHeight()*.5f});
+        const auto p=ImGui::GetCursorScreenPos();
+        const bool styled=PaintPart(ImGui::GetWindowDrawList(),p,{p.x+width-inset,p.y+ImGui::GetFrameHeight()},
+                                    7*s,ImGui::GetColorU32(ImGuiCol_FrameBg),SurfacePart::Body);
+        if(styled)ImGui::PushStyleColor(ImGuiCol_FrameBg,ImVec4(0,0,0,0));
         ImGui::SetNextItemWidth(width-inset);
         if (activated) ImGui::SetKeyboardFocusHere();
         const bool enter=ImGui::InputText("##editor",state.draft.data(),capacity,
             ImGuiInputTextFlags_AutoSelectAll|ImGuiInputTextFlags_EnterReturnsTrue);
+        if(styled)ImGui::PopStyleColor();
         const bool blur=ImGui::IsItemDeactivated();
         const bool cancel=ImGui::IsKeyPressed(ImGuiKey_Escape,false);
         ImGui::PopStyleColor();
@@ -144,17 +149,24 @@ TableResult DataTable(const char* id, const DataColumn* columns, int count, int 
     const auto text=ImGui::GetStyleColorVec4(ImGuiCol_Text);
     auto* dl=ImGui::GetWindowDrawList();
     const ImVec2 end{original.x+w,original.y+h};
-    dl->AddRectFilled(original,end,ImGui::GetColorU32(base),17*s);
-    dl->AddRect(original,end,ImGui::GetColorU32(ImGuiCol_Border,hc?1.f:.55f),17*s,0,hc?2*s:1.f);
+    const bool styled=PaintPart(dl,original,end,17*s,ImGui::GetColorU32(base),SurfacePart::Panel);
+    if(!styled){
+        dl->AddRectFilled(original,end,ImGui::GetColorU32(base),17*s);
+        dl->AddRect(original,end,ImGui::GetColorU32(ImGuiCol_Border,hc?1.f:.55f),17*s,0,hc?2*s:1.f);
+    }
     // Header and rows share the shell instead of meeting at two boxed edges.
     const ImVec2 headA{original.x+inset,original.y+inset};
     const ImVec2 headB{end.x-inset,headA.y+header};
     if(headB.x>headA.x) {
-        const int first=dl->VtxBuffer.Size;
-        dl->AddRectFilled(headA,headB,IM_COL32_WHITE,11*s,ImDrawFlags_RoundCornersTop);
-        ImGui::ShadeVertsLinearColorGradientKeepAlpha(dl,first,dl->VtxBuffer.Size,headA,
-            {headA.x,headB.y},ImGui::GetColorU32(component_detail::Mix(base,text,hc?.15f:.065f)),
-            ImGui::GetColorU32(base));
+        if(styled){
+            dl->AddRectFilled(headA,headB,ImGui::GetColorU32(ImGuiCol_Text,hc?.15f:.055f),11*s,ImDrawFlags_RoundCornersTop);
+        }else{
+            const int first=dl->VtxBuffer.Size;
+            dl->AddRectFilled(headA,headB,IM_COL32_WHITE,11*s,ImDrawFlags_RoundCornersTop);
+            ImGui::ShadeVertsLinearColorGradientKeepAlpha(dl,first,dl->VtxBuffer.Size,headA,
+                {headA.x,headB.y},ImGui::GetColorU32(component_detail::Mix(base,text,hc?.15f:.065f)),
+                ImGui::GetColorU32(base));
+        }
         if(!hc && headB.x-headA.x>24*s)
             dl->AddLine({headA.x+10*s,headB.y-.5f*s},{headB.x-10*s,headB.y-.5f*s},
                 ImGui::GetColorU32(component_detail::Mix(base,border,.29f)),(std::max)(1.f,s*.55f));
@@ -226,7 +238,7 @@ TableResult DataTable(const char* id, const DataColumn* columns, int count, int 
                 if (b.x>a.x && b.y>a.y) {
                     auto* head=ImGui::GetWindowDrawList();
                     const auto tint=component_detail::Mix(base,held?accent:text,held?.22f:hc?.24f:.11f);
-                    head->AddRectFilled(a,b,ImGui::GetColorU32(tint),8*s);
+                    FillPart(head,a,b,ImGui::GetColorU32(tint),8*s);
                     if (keyFocus) head->AddRect(a,b,ImGui::GetColorU32(ImGuiCol_NavCursor),8*s,0,1.5f*s);
                 }
             }
@@ -237,7 +249,7 @@ TableResult DataTable(const char* id, const DataColumn* columns, int count, int 
             const float full=ImGui::CalcTextSize(title,titleEnd).x;
             table_detail::Label(title,{p.x+(col.right?arrow:0),y},cell-arrow,ink,col.right,titleEnd);
             if (full>cell-arrow && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
-                ImGui::SetTooltip("%.*s",int(titleEnd-title),title);
+                MaterialTooltip(title,titleEnd);
             if (sorted && cell>=arrow) {
                 const float used=(std::min)(cell-arrow,full);
                 const float x=col.right?p.x+cell-used-11*s:p.x+used+11*s;
@@ -283,7 +295,7 @@ TableResult DataTable(const char* id, const DataColumn* columns, int count, int 
                 if (b.x>a.x && b.y>a.y) {
                     ImGui::TablePushBackgroundChannel();
                     const float radius=7*s;
-                    dl->AddRectFilled(a,b,ImGui::GetColorU32(hover?ImGuiCol_HeaderHovered:ImGuiCol_Header),radius);
+                    FillPart(dl,a,b,ImGui::GetColorU32(hover?ImGuiCol_HeaderHovered:ImGuiCol_Header),radius);
                     if (focused || (hc && state.selected==key))
                         dl->AddRect(a,b,ImGui::GetColorU32(ImGuiCol_NavCursor),radius,0,1.5f*s);
                     ImGui::TablePopBackgroundChannel();

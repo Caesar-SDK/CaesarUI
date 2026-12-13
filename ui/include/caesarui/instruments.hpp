@@ -7,6 +7,7 @@
 #include <caesarui/surface.hpp>
 #include <algorithm>
 #include <cmath>
+#include <imgui_internal.h> // Check disabled state during a captured release.
 
 namespace caesarui {
 namespace instrument_detail {
@@ -106,6 +107,11 @@ struct Lens {
     }
     void rail(ImDrawList* dl, float left, float right, float radius, ImU32 fill, ImU32 rest) const {
         if (!(radius>0.f && right>=left)) return;
+        if(PaintPart(dl,{left-radius,y-radius},{right+radius,y+radius},radius,rest,SurfacePart::Track)){
+            // The accent is the value indicator, independent of track finish.
+            if(x>left)dl->AddRectFilled({left-radius,y-radius},{(std::min)(right+radius,x+radius),y+radius},fill,radius);
+            return;
+        }
         // One continuous antialiased contour instead of separate strips.
         // Color is split by scissor, so the join has no AA seam or overlap.
         ImVec2 contour[64];
@@ -153,14 +159,63 @@ struct Lens {
 
 inline void LensThumb(ImDrawList* dl,ImVec2 a,ImVec2 b,float radius,float hover,float hold) {
     if(HighContrast()) {
-        GlassSurface(dl,a,b,radius,Paint(Color(ImGuiCol_WindowBg)),Paint(Color(ImGuiCol_NavCursor)));
+        GlassSurface(dl,a,b,radius,Paint(Color(ImGuiCol_WindowBg)),Paint(Color(ImGuiCol_NavCursor)),0,0,1,SurfacePart::Thumb);
         return;
     }
     const auto white=ImVec4(1,1,1,1);
-    const auto tint=Mix(Color(ImGuiCol_ChildBg),white,.20f+.10f*hold);
+    const auto* scope=MaterialScope::Current(SurfacePart::Thumb);
+    // Solid is a surface finish, not the inverse of the foreground color.
+    // Use white as the light-theme component color; explicit fills still win.
+    const auto tint=scope
+        ? (scope->frame.light && scope->style.Material()==CardMaterial::Solid
+            ? white : Mix(Color(ImGuiCol_ChildBg),Color(ImGuiCol_Text),.78f+.10f*hold))
+        : Mix(Color(ImGuiCol_ChildBg),white,.20f+.10f*hold);
     const auto edge=Mix(Color(ImGuiCol_Border),white,.35f+.21f*hold);
     GlassSurface(dl,a,b,radius,Paint(Fade(tint,std::lerp(.56f,.35f,hold))),
-                 Paint(Fade(edge,.86f)),hover,hold,.70f);
+                 Paint(Fade(edge,.86f)),hover,hold,.70f,SurfacePart::Thumb);
+}
+inline bool OpaqueSelectionLens() {
+    const auto* scope=MaterialScope::Current(SurfacePart::Selection);
+    return HighContrast() || (scope && (scope->frame.highContrast ||
+                                      scope->style.Material()==CardMaterial::Solid));
+}
+inline void ClearSelectionLens(ImDrawList* dl,ImVec2 a,ImVec2 b,float radius,float press,
+                               ImVec4 base,float idleRadius,std::optional<float> tintOverride={},
+                               float opticsGain=1.f,float lowerOverhang=0.f) {
+    const auto* scope=MaterialScope::Current(SurfacePart::Selection);
+    const auto border=Color(ImGuiCol_Border);
+    if(OpaqueSelectionLens()){
+        FillPart(dl,a,b,Paint(base),radius,SurfacePart::Selection);
+        if(HighContrast())dl->AddRect(a,b,Paint(border),radius,0,2*Scale());
+        return;
+    }
+    const float requested=tintOverride.value_or(0.f);
+    const float tint=std::isfinite(requested)?std::clamp(requested,0.f,1.f):0.f;
+    if(!scope){
+        if(tint>0.f)dl->AddRectFilled(a,b,Paint(Fade(base,tint)),radius);
+        dl->AddRect(a,b,Paint(Fade(border,.72f+.24f*press)),radius,0,Scale());
+        return;
+    }
+    const auto spec=Resolve(scope->style,scope->frame.materials);
+    const float scale=material_detail::scale(scope->frame.dpi);
+    GlassPatch p=scope->style.Overrides();
+    p.veil=tint;p.frost=0.f;p.paint.fill=SurfaceColor::Component();
+    const float limit=.58f*idleRadius/scale;
+    p.refraction=std::clamp(spec.refraction,-limit,limit)*(1.f+1.75f*press)*opticsGain;
+    // No pointer glow/distortion while merely hovering this selection.
+    p.pointerBend=spec.pointerBend*press*opticsGain*opticsGain*opticsGain;
+    p.gloss=std::clamp(spec.gloss+.28f*press*opticsGain,0.f,2.5f);
+    p.paint.borderWidth=(std::max)(.7f,spec.borderWidth);
+    // While pressed the rim must sample the glyphs just drawn beneath it,
+    // even if the resting lens was set to sample only the wallpaper.
+    const auto source=press>.001f?GlassBackdrop::Content:scope->style.Backdrop();
+    const auto k=scope->style.Material();
+    const auto style=k==CardMaterial::Frosted?SurfaceStyle::Frosted(p,source):
+                     k==CardMaterial::Acrylic?SurfaceStyle::Acrylic(p,source):
+                     SurfaceStyle::Liquid(p,source);
+    scope->frame.PaintOn(dl,a,b,radius/scale,style,
+        {.press=press,.base=base,.part=SurfacePart::Selection,.clearCenter=true,
+         .lowerOverhang=lowerOverhang});
 }
 } // namespace instrument_detail
 
@@ -191,7 +246,7 @@ inline bool Slider(const char* id, float& value, float low, float high,
         const float cy = (a.y+b.y)*.5f;
         auto* dl = ImGui::GetWindowDrawList();
         const float radius = (std::min)(4.5f*s, w*.18f);
-        const Lens lens{cx,cy,rx,ry,HighContrast()?0.f:.09f+.16f*hold};
+        const Lens lens{cx,cy,rx,ry,HighContrast()||MaterialScope::Current(SurfacePart::Thumb)?0.f:.09f+.16f*hold};
         const auto track = HighContrast() ? Color(ImGuiCol_Border) :
             Mix(Color(ImGuiCol_FrameBg),Color(ImGuiCol_Text),.14f);
         lens.rail(dl,a.x+radius,b.x-radius,radius,Paint(AccentColor()),Paint(track));
@@ -207,7 +262,7 @@ inline bool Slider(const char* id, float& value, float low, float high,
 }
 
 // One tab stop. Drag the lens to preview a choice, then release to commit.
-// A drag ending outside the bar cancels. Left/Right and Home/End commit directly.
+// Once captured, the drag follows X even below the bar. Left/Right and Home/End commit directly.
 inline bool Segmented(const char* id, int& selected, const char* const* labels, int count,
                       float width = 0, bool reducedMotion = false) {
     using namespace instrument_detail;
@@ -216,14 +271,29 @@ inline bool Segmented(const char* id, int& selected, const char* const* labels, 
     const float cell = w / count;
     if (cell < 6*s) { ImGui::Dummy({w,h}); return false; }
     ImGui::PushID(id);
-    const bool fired = Target("##segments",{w,h});
+    const bool fired = Target("##segments",{w,h},false);
     const bool held = ImGui::IsItemActive() && ImGui::IsMouseDown(0);
     const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
     const auto& io = ImGui::GetIO();
     const int previous = selected;
     const float mouse = ImGui::IsMousePosValid() ? (io.MousePos.x-a.x)/cell : -1;
     const int target = int(std::clamp(mouse,0.f,float(count-1)));
-    if (fired && ImGui::IsMouseReleased(0)) selected = target;
+    auto* state = ImGui::GetStateStorage();
+    const auto captureKey = ImGui::GetID("segment-capture");
+    const auto dragKey = ImGui::GetID("segment-drag");
+    const bool validPointer = ImGui::IsMousePosValid();
+    const bool passedSlop = validPointer && std::abs(io.MousePos.x-io.MouseClickedPos[0].x)>4*s;
+    const bool captured = state->GetInt(captureKey,-2)==ImGui::GetFrameCount()-1;
+    const bool dragging = (captured && state->GetBool(dragKey)) || passedSlop;
+    // Button activation still governs taps. A captured horizontal drag
+    // commits on release even when the pointer no longer hovers the bar.
+    const bool release = ImGui::IsMouseReleased(0) && validPointer;
+    const bool dragRelease = captured && dragging && ImGui::IsItemDeactivated() && !(ImGui::GetItemFlags() & ImGuiItemFlags_Disabled);
+    if (release && (fired || dragRelease)) selected = target;
+    if (held) {
+        state->SetInt(captureKey,ImGui::GetFrameCount());
+        state->SetBool(dragKey,dragging);
+    }
     if (Focused() && !held) {
         if (Key(ImGuiKey_LeftArrow)) selected = selected <= 0 ? count-1 : (std::min)(count-1,selected-1);
         if (Key(ImGuiKey_RightArrow)) selected = selected >= count-1 || selected < 0 ? 0 : selected+1;
@@ -232,36 +302,40 @@ inline bool Segmented(const char* id, int& selected, const char* const* labels, 
     }
     if (ImGui::IsItemVisible()) {
         const bool still = Still(reducedMotion);
-        const bool hover = ImGui::IsItemHovered(ImGuiHoveredFlags_NoNavOverride);
         const float press = Motion("press",held ? 1.f : 0.f,still);
-        const float destination = held && ImGui::IsMouseDragging(0)
-                                ? std::clamp(mouse-.5f,0.f,float(count-1))
-                                : float(held ? target : std::clamp(selected,0,count-1));
+        const float freePosition = std::clamp(mouse-.5f,0.f,float(count-1));
+        // Pull gently toward the current notch without taking the lens away
+        // from the pointer. The pull falls to zero at cell boundaries.
+        const float gap = freePosition-float(target);
+        const float snapped = freePosition-gap*.58f*(1.f-2.f*std::abs(gap));
+        const float destination = held && dragging && validPointer ? snapped
+                                : float(held && validPointer ? target : std::clamp(selected,0,count-1));
         const auto travel = Track("lens",destination,still,held ? 46.f : 29.f,.75f);
         const float speed = Clamp01(std::abs(travel.v)*.055f);
         const float pad = (std::min)(cell*.2f,3*s);
         const float spread = speed*(std::min)(cell*.13f,10*s);
         const float x = a.x + cell*travel.x;
-        const float inset = pad - press*1.45f*s;
-        const ImVec2 tl{(std::max)(a.x+inset,x+pad-spread), a.y+inset};
-        const ImVec2 br{(std::min)(b.x-inset,x+cell-pad+spread), b.y-inset};
+        const float growX=(std::min)(cell*.075f,7.5f*s)*press;
+        const float growTop=std::clamp((h-2*pad)*.165f,2.5f*s,8*s)*press;
+        // Slightly overhang the rail underneath without changing the hitbox.
+        const float growBottom=(pad+(std::min)(2.2f*s,h*.065f))*press;
+        const ImVec2 tl{x+pad-spread-growX, a.y+pad-growTop};
+        const ImVec2 br{x+cell-pad+spread+growX, b.y-pad+growBottom};
         auto* dl = ImGui::GetWindowDrawList();
         const auto accent = AccentColor();
         const auto ink = Color(ImGuiCol_Text);
         const auto panel = Color(ImGuiCol_FrameBg);
         const auto edge = Color(ImGuiCol_Border);
-        GlassSurface(dl,a,b,h*.5f,Paint(panel),Paint(Fade(edge,HighContrast()?1.f:.47f)),0,0,0);
-        if (hover && target != selected) {
-            const float l = a.x+cell*target;
-            dl->AddRectFilled({l+pad,a.y+pad},{l+cell-pad,b.y-pad},Paint(Fade(ink,.06f)),h*.5f);
-        }
+        GlassSurface(dl,a,b,h*.5f,Paint(panel),Paint(Fade(edge,HighContrast()?1.f:.47f)),0,0,0,SurfacePart::Track);
         const bool valid = (selected >= 0 && selected < count) || held;
-        // Use a tinted resting pill so selection remains legible against
-        // either neutral track. While travelling it lets the rail show through.
+        const bool facesText=press>.001f && !OpaqueSelectionLens();
+        const bool opaque=OpaqueSelectionLens();
         const auto lens = HighContrast() ? accent : Mix(accent,ink,.055f);
-        if (valid)
-            GlassSurface(dl,tl,br,h*.5f,Paint(Fade(lens,1.f-.28f*speed)),
-                         Paint(Mix(edge,lens,.85f)),press,speed,.78f);
+        const auto paintLens=[&] {
+            ClearSelectionLens(dl,tl,br,(br.y-tl.y)*.5f,press,lens,(h-2*pad)*.5f,
+                               {},.54f,(std::max)(0.f,br.y-b.y));
+        };
+        if (valid && !facesText) paintLens();
         for (int i=0;i<count;++i) {
             const ImVec2 start{a.x+cell*i+pad,a.y}, end{a.x+cell*(i+1)-pad,b.y};
             const auto normal = Paint(Mix(ink,panel,.21f));
@@ -275,12 +349,12 @@ inline bool Segmented(const char* id, int& selected, const char* const* labels, 
                     dl->PopClipRect();
                 };
                 part(start.x,tl.x,normal);
-                part(tl.x,br.x,Paint(Ink(lens)));
+                part(tl.x,br.x,Paint(opaque ? Ink(lens) : ink));
                 part(br.x,end.x,normal);
             } else Label(dl,start,end,normal,labels[i]);
         }
+        if (valid && facesText) paintLens();
         FocusRing(a,b,h*.5f);
-        if (hover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     }
     ImGui::PopID();
     return selected != previous;
@@ -372,7 +446,7 @@ inline bool SelectImpl(const char* id, int& selected, const char* const* labels,
             const float opacity = Clamp01(t*3);
             GlassSurface(dl,tl,br,ImGui::GetStyle().PopupRounding,
                          Paint(Fade(Color(ImGuiCol_PopupBg),opacity)),Paint(Fade(border,opacity)),
-                         0,0,1.8f);
+                         0,0,1.8f,SurfacePart::Popup,opacity);
             dl->PopClipRect();
             dl->PushClipRect(tl,br,true);
             const float rowWidth = (std::max)(1.f,ImGui::GetContentRegionAvail().x);
@@ -390,7 +464,7 @@ inline bool SelectImpl(const char* id, int& selected, const char* const* labels,
                 if (ImGui::IsItemVisible() && alpha > 0) {
                     if (hotRow || selected == i) {
                         const auto mark = hotRow ? Color(ImGuiCol_HeaderHovered) : Color(ImGuiCol_Header);
-                        dl->AddRectFilled(l,r,Paint(Fade(mark,alpha)),ImGui::GetStyle().FrameRounding);
+                        FillPart(dl,l,r,Paint(Fade(mark,alpha)),ImGui::GetStyle().FrameRounding,SurfacePart::Selection,alpha);
                     }
                     OptionLabel(dl,{l.x+10*s,l.y},{r.x-31*s,r.y},labels[i],
                                 Paint(Fade(text,alpha)),swatches,i,alpha);
@@ -490,10 +564,17 @@ inline bool SlideToConfirm(const char* label, bool confirmed, float width = 0,
         const auto accent = AccentColor(), text = Color(ImGuiCol_Text);
         const auto ink = Ink(accent);
         const auto edge = Color(ImGuiCol_Border);
-        GlassSurface(dl,a,b,h*.5f,Paint(Color(ImGuiCol_FrameBg)),Paint(edge),hot,press,.40f);
+        GlassSurface(dl,a,b,h*.5f,Paint(Color(ImGuiCol_FrameBg)),Paint(edge),hot,press,.40f,SurfacePart::Track);
         const float tail = std::clamp(fill,(std::max)(0.f,p-.06f),(std::min)(1.f,p+.06f));
         if (tail > .001f)
             dl->AddRectFilled({a.x+2*s,a.y+2*s},{a.x+h-2*s+span*tail,b.y-2*s},Paint(accent),h*.5f);
+        const float radius = h*.5f-(4-hot-press)*s;
+        const ImVec4 white(1,1,1,1);
+        const auto cap = HighContrast() ? white : Fade(white,1-.44f*press);
+        GlassSurface(dl,{cx-radius,cy-radius},{cx+radius,cy+radius},radius,
+                     Paint(cap),Paint(Fade(white,.82f)),hot,press,1.05f,SurfacePart::Thumb);
+        // Paint the thumb before the label so a Content snapshot never includes its text.
+        dl->PushClipRect(done?a:ImVec2{cx+radius,a.y},done?ImVec2{cx-radius,b.y}:b,true);
         const ImVec2 l{a.x+(done?16*s:h+4*s),a.y}, r{b.x-(done?h+4*s:16*s),b.y};
         if (done) {
             Label(dl,l,r,Paint(ink),label);
@@ -508,11 +589,7 @@ inline bool SlideToConfirm(const char* label, bool confirmed, float width = 0,
                 dl->PopClipRect();
             }
         }
-        const float radius = h*.5f-(4-hot-press)*s;
-        const ImVec4 white(1,1,1,1);
-        const auto cap = HighContrast() ? white : Fade(white,1-.44f*press);
-        GlassSurface(dl,{cx-radius,cy-radius},{cx+radius,cy+radius},radius,
-                     Paint(cap),Paint(Fade(white,.82f)),hot,press,1.05f);
+        dl->PopClipRect();
         const auto mark = Paint(Ink(white));
         if (done) Tick(dl,{cx,cy},s*1.2f,mark);
         else {

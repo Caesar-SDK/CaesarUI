@@ -31,7 +31,7 @@ inline void DrawShowcaseSlider(ice_glass::Theme& theme, float x, float y,
     const float rx = (35+2*hover+9*open+2*speed)*s;
     const float ry = (19+hover+4*open-speed)*s;
     const float cx = left+span*Clamp01(pos.x);
-    const Lens lens{cx,cy,rx,ry,hc?0.f:Clamp01(pos.x)*(.68f+.47f*Clamp01(open))};
+    const Lens lens{cx,cy,rx,ry,hc||caesarui::MaterialScope::Current(caesarui::SurfacePart::Thumb)?0.f:Clamp01(pos.x)*(.68f+.47f*Clamp01(open))};
     auto* dl = ImGui::GetWindowDrawList();
     const auto text = [&](float px, float py, const char* str, ImU32 color, float anchor) {
         const auto size = ImGui::CalcTextSize(str);

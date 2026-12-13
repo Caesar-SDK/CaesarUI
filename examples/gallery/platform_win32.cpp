@@ -11,6 +11,9 @@
 #include <imgui_impl_win32.h>
 #include <ice_glass/ice_glass.hpp>
 #include <ice_glass/dx11_imgui.hpp>
+#include <ice_glass/dx11_snapshot.hpp>
+#include <caesarui/dx11_glass.hpp>
+#include <caesarui/win32_acrylic.hpp>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -37,17 +40,37 @@ struct GPU {
     ComPtr<ID3D11RenderTargetView> output, backdrop;
     ComPtr<ID3D11ShaderResourceView> srv;
     ice_glass::dx11::Renderer fx;
+    caesarui::dx11::GlassCompositor componentGlass;
+    caesarui::dx11::DesktopAcrylic desktop;
+    bool composed=false;
+    HRESULT layerResult=S_FALSE;
+    static void renderLayers(const ImDrawList*,const ImDrawCmd* cmd) {
+        caesar_gallery::glass_regression::Pass pass{};
+        std::memcpy(&pass,cmd->UserCallbackData,sizeof(pass));
+        auto& self=*static_cast<GPU*>(pass.context);
+        self.layerResult=self.componentGlass.DrawContentGroup(pass.lenses.data(),pass.count,pass.coats.data());
+    }
     int width=0,height=0;
     float backdropMode=-1;
     ImU32 backdropAccent=0;
     ice_glass::dx11::BackdropRegion region{};
-    bool init(HWND window,bool warp,int newW,int newH) {
+    bool init(HWND window,bool warp,int newW,int newH,bool tryDesktop=false) {
         DXGI_SWAP_CHAIN_DESC s{};
         s.BufferDesc.Width=static_cast<UINT>(newW); s.BufferDesc.Height=static_cast<UINT>(newH); s.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
         s.SampleDesc.Count=1; s.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
         s.BufferCount=2; s.OutputWindow=window; s.Windowed=TRUE; s.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;
         const D3D_FEATURE_LEVEL levels[]={D3D_FEATURE_LEVEL_11_0};
-        if (FAILED(D3D11CreateDeviceAndSwapChain(nullptr,warp?D3D_DRIVER_TYPE_WARP:D3D_DRIVER_TYPE_HARDWARE,
+        if(tryDesktop && SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,levels,1,D3D11_SDK_VERSION,&d,nullptr,&c))){
+            composed=SUCCEEDED(desktop.Create(window,d.Get(),newW,newH,&swap));
+            if(!composed){c.Reset();d.Reset();}
+        }
+        if(tryDesktop && !composed) {
+            const auto flags=GetWindowLongPtrW(window,GWL_EXSTYLE);
+            SetWindowLongPtrW(window,GWL_EXSTYLE,flags&~LONG_PTR(WS_EX_NOREDIRECTIONBITMAP));
+            SetWindowPos(window,nullptr,0,0,0,0,SWP_NOSIZE|SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);
+        }
+        if (!composed && FAILED(D3D11CreateDeviceAndSwapChain(nullptr,warp?D3D_DRIVER_TYPE_WARP:D3D_DRIVER_TYPE_HARDWARE,
             nullptr,0,levels,1,D3D11_SDK_VERSION,&s,&swap,&d,nullptr,&c))) return false;
         ComPtr<ID3DBlob> errors;
         if(FAILED(fx.Initialize(d.Get(),&errors,caesar_gallery::landscapeSource))) {
@@ -74,12 +97,12 @@ struct GPU {
         if (w==width && h==height) return true;
         if(w<1||h<1) return false;
         c->OMSetRenderTargets(0,nullptr,nullptr); c->ClearState();
-        output.Reset(); back.Reset(); srv.Reset(); backdrop.Reset(); scene.Reset();
+        componentGlass.Reset(); output.Reset(); back.Reset(); srv.Reset(); backdrop.Reset(); scene.Reset();
         c->Flush();
         return SUCCEEDED(swap->ResizeBuffers(0,static_cast<UINT>(w),static_cast<UINT>(h),DXGI_FORMAT_UNKNOWN,0)) &&
             acquire(w,h);
     }
-    template<class List> bool draw(const List& surfaces,float themeMode,ImU32 accent,ice_glass::dx11::BackdropRegion next) {
+    bool draw(float themeMode,ImU32 accent,ice_glass::dx11::BackdropRegion next) {
         if(themeMode==2) accent=0;
         if(themeMode!=backdropMode || accent!=backdropAccent || next.x!=region.x ||
            next.y!=region.y || next.w!=region.w || next.h!=region.h) {
@@ -87,14 +110,18 @@ struct GPU {
             region=next;
             backdropMode=themeMode;backdropAccent=accent;
         }
-        if (FAILED(fx.Draw(c.Get(),output.Get(),srv.Get(),width,height,surfaces.data(),surfaces.size(),true,accent)))
+        if (FAILED(fx.Draw(c.Get(),output.Get(),srv.Get(),width,height,nullptr,0,true,accent)))
             return false;
         auto* view=output.Get();
         c->OMSetRenderTargets(1,&view,nullptr);
+        layerResult=S_FALSE;
+        componentGlass.Bind(fx,c.Get(),back.Get(),output.Get(),srv.Get(),UINT(width),UINT(height),accent);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        componentGlass.EndFrame();
         return true;
     }
-    bool bmp(const wchar_t* path) {
+    bool bmp(const wchar_t* path,bool checkAlpha=false) {
+        int translucent=0,opaque=0;
         D3D11_TEXTURE2D_DESC tx{}; back->GetDesc(&tx);
         tx.Usage=D3D11_USAGE_STAGING; tx.BindFlags=tx.MiscFlags=0; tx.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         ComPtr<ID3D11Texture2D> copy;
@@ -110,10 +137,16 @@ struct GPU {
         std::vector<char> row(static_cast<size_t>(width)*4);
         for (int y=0;y<height;++y) {
             const auto* from=static_cast<const char*>(m.pData)+size_t(y)*m.RowPitch;
-            for (int x=0;x<width;x++) { const int k=x*4; row[k]=from[k+2]; row[k+1]=from[k+1]; row[k+2]=from[k]; row[k+3]=static_cast<char>(0xFFu); }
+            for (int x=0;x<width;x++) { const int k=x*4; if(checkAlpha){
+                    auto a=static_cast<unsigned char>(from[k+3]);
+                    translucent+=(a>16 && a<245);
+                    opaque+=a==255;
+                }
+                row[k]=from[k+2]; row[k+1]=from[k+1]; row[k+2]=from[k]; row[k+3]=static_cast<char>(0xFFu); }
             out.write(row.data(),row.size());
         }
         c->Unmap(copy.Get(),0);
+        if(checkAlpha && (translucent<width*height/100 || opaque<width*height/2))return false;
         return out.good();
     }
 };
@@ -288,7 +321,14 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR,int) {
     const bool sunsetSmoke=mode && wcscmp(argv[1],L"--sunset-smoke")==0;
     const bool zhSweep=mode && wcscmp(argv[1],L"--zh-sweep")==0;
     const bool lightSmoke=mode && wcscmp(argv[1],L"--light-smoke")==0;
-    const bool warp=mode && wcscmp(argv[1],L"--smoke")==0;
+    const bool desktopSmoke=mode && wcscmp(argv[1],L"--desktop-acrylic-smoke")==0;
+    const bool layerSmoke=mode && wcscmp(argv[1],L"--glass-layer-smoke")==0;
+    const bool materialSmoke=mode && wcscmp(argv[1],L"--material-component-smoke")==0;
+    const bool componentSmoke=mode && wcscmp(argv[1],L"--glass-component-smoke")==0;
+    const int componentFlags=componentSmoke&&argc>=6?std::clamp(_wtoi(argv[5]),0,15):0;
+    const int layerFlags=layerSmoke&&argc>=6?std::clamp(_wtoi(argv[5]),0,31):0;
+    const std::wstring layerRegions=layerSmoke && argc==7?argv[6]:L"";
+    const bool warp=layerSmoke || componentSmoke || materialSmoke || (mode && wcscmp(argv[1],L"--smoke")==0);
     const bool sliderSmoke=mode && wcscmp(argv[1],L"--slider-smoke")==0;
     const bool narrow=mode && (wcscmp(argv[1],L"--narrow-smoke")==0||wcscmp(argv[1],L"--chrome-narrow-smoke")==0);
     const bool inspector=mode && wcscmp(argv[1],L"--inspector-smoke")==0;
@@ -309,14 +349,14 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR,int) {
         if(n!=2 && n!=4) return 10;
         if(n==2) {x2=x1;y2=y1;}
     }
-    const bool smoke=warp || sliderSmoke || lightSmoke || bench || sweep || zhSmoke || sunsetSmoke || switchSmoke ||
+    const bool smoke=materialSmoke || desktopSmoke || warp || sliderSmoke || lightSmoke || bench || sweep || zhSmoke || sunsetSmoke || switchSmoke ||
         narrow || inspector || contrast || menuSmoke || themeSmoke || chromeSmoke || controlSmoke || (mode && wcscmp(argv[1],L"--gpu-smoke")==0);
     smokeMode=smoke;
     const int forcedScale=smoke?(argc>=5?std::clamp(_wtoi(argv[4]),75,250):100):0;
     const auto paths=smoke?std::array<std::wstring,2>{argv[2],argv[3]}:std::array<std::wstring,2>{};
     const int benchPage=smoke&&argc>=6?std::clamp(_wtoi(argv[5]),0,int(caesar_gallery::PageCount)-1):0;
 #ifdef CAESARUI_DATA_PAGES
-    if (smoke && !controlSmoke && argc==7) {
+    if (smoke && !controlSmoke && !materialSmoke && argc==7) {
         const int scene=_wtoi(argv[6]);
         if (benchPage==caesar_gallery::Data) caesar_gallery::data_detail::view=std::clamp(scene,0,6);
         if (benchPage==caesar_gallery::Charts) caesar_gallery::data_detail::chartView=std::clamp(scene,0,9);
@@ -324,6 +364,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR,int) {
     }
 #endif
     const bool lightChrome=chromeSmoke && wcscmp(argv[1],L"--chrome-light-smoke")==0;
+    const int materialScene=smoke&&!controlSmoke&&argc==7?_wtoi(argv[6]):0;
     if (argv) LocalFree(argv);
     const auto fail=[&](const wchar_t* msg){if(!smoke) MessageBoxW(nullptr,msg,L"CaesarUI Component Gallery",MB_ICONERROR); return 1;};
     HICON icon=nullptr;
@@ -337,7 +378,8 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR,int) {
     POINT cursor{}; GetCursorPos(&cursor);
     MONITORINFO mon{sizeof(mon)};
     GetMonitorInfoW(MonitorFromPoint(cursor,MONITOR_DEFAULTTONEAREST),&mon);
-    HWND hwnd=CreateWindowW(wc.lpszClassName,L"CaesarUI  ·  Component Gallery",galleryFlags,mon.rcWork.left+60,mon.rcWork.top+45,
+    const bool requestDesktop=desktopSmoke||!smoke;
+    HWND hwnd=CreateWindowExW(requestDesktop?WS_EX_NOREDIRECTIONBITMAP:0,wc.lpszClassName,L"CaesarUI  ·  Component Gallery",galleryFlags,mon.rcWork.left+60,mon.rcWork.top+45,
         W,H,nullptr,nullptr,inst,nullptr);
     if (!hwnd) return fail(L"Cannot create preview window.");
     const DWM_WINDOW_CORNER_PREFERENCE corners=DWMWCP_ROUND;
@@ -353,10 +395,12 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR,int) {
     }
     RECT client{}; GetClientRect(hwnd,&client);
     GPU gpu;
-    if (!gpu.init(hwnd,warp,client.right,client.bottom)) return fail(L"Cannot start the D3D11 glass renderer.");
+    if (!gpu.init(hwnd,warp,client.right,client.bottom,requestDesktop)) return fail(L"Cannot start the D3D11 glass renderer.");
     ImGui::CreateContext();
     auto& io=ImGui::GetIO(); io.IniFilename=nullptr; io.ConfigFlags|=ImGuiConfigFlags_NavEnableKeyboard;
     Preview ui;
+    ui.glassFixture.callback=&GPU::renderLayers;
+    ui.glassFixture.frame.context=&gpu;
     ui.chrome.enabled=true;
     activeUi=&ui;
     using caesar_gallery::language;
@@ -382,7 +426,14 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR,int) {
     auto savedLang=language;
     auto savedTheme=ui.themeIndex;
     auto savedAccent=ui.accent();
+    bool transparency=true;
     const auto updateSystemTheme=[&] {
+        HIGHCONTRASTW contrastSetting{sizeof(HIGHCONTRASTW)};
+        ui.systemContrast=!smoke && SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(contrastSetting),&contrastSetting,0)
+                         && (contrastSetting.dwFlags&HCF_HIGHCONTRASTON);
+        DWORD effects=1,bytes=sizeof(effects);
+        transparency=smoke || RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                        L"EnableTransparency",RRF_RT_REG_DWORD,nullptr,&effects,&bytes)!=ERROR_SUCCESS || effects!=0;
         caesar_gallery::systemChinese=PRIMARYLANGID(GetUserDefaultUILanguage())==LANG_CHINESE;
         DWORD setting=1,size=sizeof(setting);
         if(RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
@@ -399,7 +450,57 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR,int) {
     if(!smoke) { ShowWindow(hwnd,SW_SHOWDEFAULT); UpdateWindow(hwnd); }
     BOOL windows_motion=TRUE;
     if(!smoke && SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&windows_motion,0)) ui.reduced=!windows_motion;
-    if(smoke) ui.select_preview_page(sliderSmoke?8:benchPage);
+    if(smoke) ui.select_preview_page(layerSmoke?caesar_gallery::GlassRegression:
+        componentSmoke?(componentFlags&1?caesar_gallery::Navigation:caesar_gallery::Layout):sliderSmoke?8:benchPage);
+    if(materialSmoke){
+        language=Language::Chinese;
+        if(benchPage==caesar_gallery::Material){
+            ui.lab.setView(4);
+            ui.lab.part=(materialScene>>5)&7;
+        }
+        ui.lab.material=materialScene&3;
+        if(materialScene&4)ui.set_light();
+        if(materialScene&8)ui.themeIndex=3;
+    }
+    if(smoke && !materialSmoke && benchPage==caesar_gallery::Material && materialScene>=0 && materialScene<=3)
+        ui.lab.setView(materialScene);
+    if(narrow && benchPage==caesar_gallery::Material && materialScene==7)ui.lab.setView(4);
+    if(smoke && !materialSmoke && benchPage==caesar_gallery::Material && materialScene==4){
+        ui.lab.setView(1);
+        ui.lab.target=1;
+        ui.lab.app.frosted.frost=.80f;
+        ui.lab.local.frosted.frost=0.f;
+        ui.lab.local.frosted.refraction=8.f;
+    }
+    if(smoke && !materialSmoke && benchPage==caesar_gallery::Material && materialScene==5){
+        ui.lab.setView(0);
+        ui.lab.source=1;
+    }
+    if(smoke && !materialSmoke && benchPage==caesar_gallery::Material && materialScene==6){
+        ui.lab.setView(0);
+        ui.optics=false;
+    }
+    if(smoke && benchPage==caesar_gallery::GlassRegression && !layerSmoke && materialScene){
+        ui.lab.follow=true;
+        ui.lab.material=std::clamp(materialScene-1,0,3);
+    }
+    if(desktopSmoke){ui.select_preview_page(caesar_gallery::Material);ui.lab.setView(3);language=Language::Chinese;}
+    if(componentSmoke){
+        if(componentFlags&2)ui.set_light();
+        if(componentFlags&4)ui.themeIndex=3;
+        ui.lab.material=(componentFlags&8)?0:1;
+        language=Language::Chinese;
+        localizedTitle();
+    }
+    if(layerSmoke){
+        ui.glassFixture.alternateContent=(layerFlags&1)!=0;
+        ui.glassFixture.alternateWall=(layerFlags&2)!=0;
+        ui.glassFixture.bypass=(layerFlags&4)!=0;
+        if(layerFlags&8) ui.set_light();
+        ui.glassFixture.pointerFixture=(layerFlags&16)!=0;
+        language=Language::Chinese;
+        localizedTitle();
+    }
     Timings timings(gpu.d.Get());
     using Clock=std::chrono::steady_clock;
     std::vector<float> cpu,gpuTimes; cpu.reserve(150);gpuTimes.reserve(150);
@@ -440,11 +541,32 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR,int) {
             if (frame==0) io.AddFocusEvent(true);
             const float mx=frame<2?15.f:(sliderSmoke?std::min(530.f,400.f+std::max(0,frame-4)*11.f):466.f);
             const float my=frame<2?18.f:(sliderSmoke?273.f:596.f);
-            if(controlSmoke) io.AddMousePosEvent((frame<9?x1:x2)*ui.dpi,(frame<9?y1:y2)*ui.dpi);
+            const bool openRepeat=materialSmoke && benchPage==caesar_gallery::Material && (materialScene&16);
+            const bool reelCapture=materialSmoke && benchPage==caesar_gallery::Material && (materialScene&256);
+            const bool segmentCapture=materialSmoke && (materialScene&512);
+            if(segmentCapture && frame>=3){
+                const auto r=ui.segmentPreviewRect;
+                io.AddMousePosEvent(std::lerp(r.x,r.z,frame>=12?.57f:.5f),
+                                    frame>=12?r.w+12*ui.dpi:(r.y+r.w)*.5f);
+                if(frame==4)io.AddMouseButtonEvent(0,true);
+            }else if(reelCapture && frame>=3){
+                const auto r=ui.reelPreviewRect;
+                const float y=(r.y+r.w)*.5f, step=(r.w-r.y)*(36.f/178.f);
+                io.AddMousePosEvent(std::lerp(r.x,r.z,.55f),y-(frame>=12?.64f*step:0.f));
+                if(frame==4)io.AddMouseButtonEvent(0,true);
+            }else if(openRepeat)io.AddMousePosEvent(950*ui.dpi,348*ui.dpi);
+            else if(materialSmoke)io.AddMousePosEvent(-100,-100);
+            else if(componentSmoke){
+                const auto p=ui.preferencesTrigger;
+                io.AddMousePosEvent((componentFlags&1)&&frame>=2?p.x:0.f,
+                                    (componentFlags&1)&&frame>=2?p.y:0.f);
+            } else if(controlSmoke) io.AddMousePosEvent((frame<9?x1:x2)*ui.dpi,(frame<9?y1:y2)*ui.dpi);
             else io.AddMousePosEvent(menuSmoke?io.DisplaySize.x-300*ui.dpi:themeSmoke?io.DisplaySize.x-210*ui.dpi:mx*ui.dpi,
                                      (menuSmoke||themeSmoke?39.f:my)*ui.dpi);
-            if (frame==3 && !hoverSmoke) io.AddMouseButtonEvent(0,true);
-            if (frame==5 && !sliderSmoke && !hoverSmoke && !holdSmoke) io.AddMouseButtonEvent(0,false);
+            if (frame==3 && (!materialSmoke||openRepeat) && !hoverSmoke && (!componentSmoke||(componentFlags&1))) io.AddMouseButtonEvent(0,true);
+            if (frame==5 && (!materialSmoke||openRepeat) && !sliderSmoke && !hoverSmoke && !holdSmoke && (!componentSmoke||(componentFlags&1)))
+                io.AddMouseButtonEvent(0,false);
+            if(componentSmoke&&frame==9)io.AddMousePosEvent(0,0);
         }
         if(frame==9 && sunsetSmoke) ui.pick_palette(2);
         if(frame==9 && switchSmoke) {language=Language::Chinese;localizedTitle();}
@@ -456,6 +578,11 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR,int) {
             ScreenToClient(hwnd,&p);
             ui.chrome.hover=over?caption_at(hwnd,p):-1;
         } else if(chromeSmoke && frame>7) ui.chrome.hover=1;
+        const auto* vp=ImGui::GetMainViewport();
+        ui.componentGlass=gpu.componentGlass.BeginFrame(ui.dpi,ui.reduced,ui.is_light(),ui.themeIndex==3,
+                                                        vp->Pos,io.DisplayFramebufferScale);
+        ui.componentGlass.desktopAvailable=gpu.composed&&transparency&&!ui.systemContrast;
+        if(!ui.optics)ui.componentGlass.submit=nullptr;
         ImGui::NewFrame(); ui.frame(); ImGui::Render();
         if(ui.chrome.action!=WindowAction::None) {
             if(!smoke) caption_action(hwnd,ui.chrome.action);
@@ -492,7 +619,10 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR,int) {
         for(int n=0;n<dd->CmdListsCount;n++)
             for(const auto& c:dd->CmdLists[n]->CmdBuffer) if(c.ElemCount) ++ui.drawCalls;
         timings.start(gpu.c.Get());
-        if (!gpu.draw(ui.surfaces.lenses,ui.backdrop_mode(),ui.renderedAccent,ui.scene)) { rc=5; break; }
+        if (!gpu.draw(ui.backdrop_mode(),ui.renderedAccent,ui.scene)) { rc=5; break; }
+        if(layerSmoke&&frame>=2&& !ui.glassFixture.bypass && gpu.layerResult!=S_OK) {rc=13;break;}
+        // Optional optical failure must not take down an interactive gallery.
+        if(!smoke && FAILED(gpu.layerResult)) ui.glassFixture.callback=nullptr;
         timings.finish(gpu.c.Get());
         ui.cpuMs=std::chrono::duration<float,std::milli>(Clock::now()-cpuStart).count();
         ui.gpuMs=timings.read;
@@ -515,7 +645,37 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,PWSTR,int) {
             }
         } else if (smoke) {
             if (frame==(themeSmoke?8:2) && !gpu.bmp(paths[0].c_str())) { rc=2; break; }
-            if (frame==(sliderSmoke?14:29)) { if (!gpu.bmp(paths[1].c_str())) rc=3; break; }
+            if (frame==(layerSmoke?4:componentSmoke?19:sliderSmoke?14:29)) {
+                if(desktopSmoke && (!gpu.composed || !gpu.componentGlass.Painted(caesarui::GlassBackdrop::Desktop))) {rc=18;break;}
+                if(materialSmoke) {
+                    using caesarui::GlassBackdrop;
+                    const auto n=gpu.componentGlass.Painted(GlassBackdrop::Content)+
+                                 gpu.componentGlass.Painted(GlassBackdrop::Wallpaper);
+                    if((ui.themeIndex==3||(ui.lab.material==3&&!ui.lab.part))?n!=0:n<2){rc=19;break;}
+                    if((materialScene&16)&&!ui.chrome.modal){rc=20;break;}
+                }
+                if(componentSmoke) {
+                    using caesarui::GlassBackdrop;
+                    const auto c=gpu.componentGlass.Painted(GlassBackdrop::Content);
+                    const auto w=gpu.componentGlass.Painted(GlassBackdrop::Wallpaper);
+                    const bool valid=(componentFlags&4)?c==0&&w==0:
+                        (componentFlags&1)?c>=2:c>=1&&w>=1;
+                    if(!valid || ((componentFlags&1)&&!ui.preferencesVisible)){rc=15;break;}
+                }
+                if (!gpu.bmp(paths[1].c_str(),desktopSmoke)) rc=3;
+                if(desktopSmoke && FAILED(gpu.swap->Present(1,0)))rc=4;
+                if(!rc && !layerRegions.empty()){
+                    std::ofstream out{std::filesystem::path(layerRegions)};
+                    const auto& pass=ui.glassFixture.frame;
+                    for(size_t i=0;i<pass.count;++i){
+                        const auto& l=pass.lenses[i];
+                        out << int(std::ceil(l.x)) << ' ' << int(std::ceil(l.y)) << ' '
+                            << int(std::floor(l.x+l.w)) << ' ' << int(std::floor(l.y+l.h)) << '\n';
+                    }
+                    if(!out) rc=14;
+                }
+                break;
+            }
         } else if (FAILED(gpu.swap->Present(1,0))) { rc=4; break; }
     }
     activeUi=nullptr;

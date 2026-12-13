@@ -48,14 +48,19 @@ struct Lens {
     float radius = 12, bend = 8;         // corner radius and refraction, pixels
     float tint = .40f, hover = 0;        // normalized frost density and glint
     float mouseX = 0, mouseY = 0;        // local light source, in target pixels
-    float down = 0, style = 0;           // press, accent amount (0 neutral, 1 full)
+    float down = 0, style = 0;           // press, accent 0..1; edge-only lens encodes -(1 + lower overhang px)
     float scale = 1, opacity = 1, gloss = 1, light = -1; // DPI, composite, shine, -1 auto / 0 dark / 1 light
     float clipLeft = 0, clipTop = 0;
     float clipRight = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
     float clipBottom = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+    // Optional local refraction around mouseX/Y; zero preserves legacy lenses.
+    float pointerBend = 0, pointerRadius = 80; // physical pixels
+    float pairedBend = 0, pairedAngle = 0; // antipodal patch strength (px), local angle (radians)
 };
-static_assert(sizeof(Lens) == 80, "Lens must match five HLSL float4 registers");
+static_assert(sizeof(Lens) == 96, "Lens must match six HLSL float4 registers");
 
+// Negative veil selects the original lens response, including circular magnification.
+struct Coating { float r=0,g=0,b=0,veil=-1; };
 namespace detail {
 inline constexpr char shader[]=R"hlsl(
 cbuffer Glass : register(b0) {
@@ -64,8 +69,10 @@ cbuffer Glass : register(b0) {
     float4 interaction; // light position, press, surface
     float4 optics; // physical px per logical px, opacity, gloss, light mode
     float4 scissor; // consumed on the CPU
+    float4 pointerOptics; // pointer bend/radius (px), antipodal bend (px)/angle (radians)
     float3 canvas; // size, backdrop mode
     uint accentRGBA; // packed R in the least significant byte
+    float4 coating;
 };
 Texture2D scene : register(t0);
 SamplerState bilinear : register(s0);
@@ -134,13 +141,33 @@ float3 frostSample(float2 uv, float radius) {
     }
     return sum;
 }
+// A premultiplied DirectComposition target can expose the system backdrop
+// through an individual shape. The second alpha masks the OLD window pixels.
+struct WindowPixel { float4 color : SV_Target0; float4 mask : SV_Target1; };
+WindowPixel desktop(V i) {
+    float2 halfSize=rect.zw*.5;
+    float2 p=i.pos.xy-rect.xy-halfSize;
+    float dist=sdRound(p,halfSize,material.x);
+    float coverage=saturate(optics.y)*(1.-smoothstep(-.62,.62,dist));
+    float t=saturate(coating.a);
+    float rim=(1.-smoothstep(0.,max(1.,optics.x*1.8),abs(dist)))*optics.z*.32;
+    float3 rgb=lerp(coating.rgb,float3(1,1,1),saturate(rim));
+    WindowPixel result;
+    result.color=float4(rgb*t,t)*coverage;
+    result.mask=coverage.xxxx;
+    return result;
+}
 float4 glass(V i) : SV_Target {
     float2 halfSize=rect.zw*.5;
     float2 p=i.pos.xy-rect.xy-halfSize;
     float extent=min(halfSize.x,halfSize.y);
     float rad=clamp(material.x,0,extent);
     float d=sdRound(p,halfSize,rad);
-    if (d>1) discard;
+    bool edgeOnly=interaction.w<0.;
+    // Antialias the signed distance in physical pixels before any discard
+    // so curved edges get a complete derivative quad at every DPI.
+    float aa=edgeOnly?clamp(.96*fwidth(d),.92,1.45):.62;
+    if(d>aa)discard;
     float s=clamp(optics.x,.5,8.);
     float depth=max(-d,0.);
     // Keep the flat centre optically stable. The bevel smoothly transitions
@@ -152,21 +179,64 @@ float4 glass(V i) : SV_Target {
     normal*=sign(p);
     float2 radial=p*rsqrt(max(dot(p,p),1e-5));
     float bevel=max(.01,min(.86*extent,clamp(rad*.96,8.*s,28.*s)));
+    float pressure=saturate(interaction.z);
+    if(edgeOnly)bevel=min(.86*extent,(12.+8.*pressure)*s);
     float t=saturate(1.-depth/bevel);
-    float ridge=t*t*t;
-    float bend=clamp(material.y,-.80*extent,.80*extent)*(1.-.20*saturate(interaction.z));
+    float ridge=edgeOnly?pow(t,3.-1.60*pressure):t*t*t;
+    float limit=(edgeOnly?.80+.45*pressure:.80)*extent;
+    float bend=clamp(material.y,-limit,limit)*(edgeOnly?1.:1.-.20*pressure);
     float density=saturate(material.z);
     // A nearly circular, clear lens has a convex centre as well as a bezel.
     // Keep this out of rectangular text cards, pills and frosted controls.
     float dome=smoothstep(.82,1.,rad/max(1.,max(halfSize.x,halfSize.y)))*
                (1.-smoothstep(.10,.43,density));
+    bool configured=coating.a>=0.;
+    if(configured)dome=0.;
     float2 warp=lerp(normal,radial,.32)*bend*ridge;
+    // Below the track, refract the scene outside the rail instead of
+    // dragging the rail colour over the exposed lip. Fade across the seam.
+    float overhang=max(0.,-interaction.w-1.);
+    if(edgeOnly&&overhang>.01) {
+        float beyond=p.y-halfSize.y+overhang;
+        float exposed=smoothstep(-min(2.*s,overhang),max(.01,overhang*.65),beyond);
+        warp.y=lerp(warp.y,-abs(warp.y)*.72,exposed);
+    }
     warp+=p*clamp(.58*bend/max(extent,1.),-.27,.27)*dome*(1.-.80*ridge);
+    if(abs(pointerOptics.x)>.01) {
+        const float2 delta=i.pos.xy-interaction.xy;
+        const float radius=max(4.,pointerOptics.y);
+        const float2 unit=delta/radius;
+        const float k=saturate(1.-dot(unit,unit));
+        // A continuous convex patch, strongest between the center and rim.
+        const float band=min(25.*s,.68*extent);
+        const float rimMask=1.-smoothstep(band*.26,max(.01,band),depth);
+        warp+=unit*(4.25*k*k*pointerOptics.x*rimMask);
+    }
+    // Opt-in antipodal pair for a clear circular cover: move the sampled image
+    // rather than painting highlights. The patch gradient goes to zero at
+    // its boundary and the field vanishes at the midpoint of the two points.
+    if(abs(pointerOptics.z)>.01) {
+        float sn, cs;
+        sincos(pointerOptics.w,sn,cs);
+        // The optical centers sit just outside the silhouette. The drawn
+        // lens clips the patch, leaving only a narrow bend at its outer lip.
+        const float2 offset=float2(cs,sn)*(1.085*extent);
+        const float patch=max(4.,.38*extent);
+        const float2 a=(p-offset)/patch, b=(p+offset)/patch;
+        const float ka=saturate(1.-dot(a,a)), kb=saturate(1.-dot(b,b));
+        const float lip=min(68.*s,.32*extent);
+        const float edgeMask=1.-smoothstep(.38*lip,lip,depth);
+        warp+=(a*ka*ka+b*kb*kb)*(4.25*edgeMask*clamp(pointerOptics.z,-.55*extent,.55*extent));
+    }
+    // On an overhanging segment, keep the vertical bend local to the
+    // rail seam. Otherwise the top/bottom lips can pull in a second copy
+    // of an entire label, even though the centre itself is untouched.
+    if(edgeOnly&&overhang>.01)warp.y=clamp(warp.y,-8.*s,8.*s);
     float2 uv=(i.pos.xy-warp)/canvas.xy;
     float3 b=frostSample(uv,density*(4.8-2.3*ridge)*s);
     float luma=dot(b,float3(.2126,.7152,.0722));
     float isLight=optics.w<0.?smoothstep(.30,.74,luma):saturate(optics.w);
-    b=saturate(lerp(luma.xxx,b,1.+.56*density));
+    if(!configured)b=saturate(lerp(luma.xxx,b,1.+.56*density));
     // Use the caller's text theme for cards. A bright object sliding under
     // dark glass must not turn the overlaid white lettering unreadable.
     float cue=saturate(interaction.w);
@@ -176,18 +246,23 @@ float4 glass(V i) : SV_Target {
     float veil=saturate(density*(1.+.37*isLight));
     // Increase the veil gently over direct highlights on a dark frosted card.
     veil=lerp(veil,1.,.30*(1.-isLight)*smoothstep(.46,.95,luma)*smoothstep(.38,.62,density));
-    float3 c=lerp(b,tint,veil*(1.-.31*ridge));
+    float3 c=configured?lerp(b,coating.rgb,saturate(coating.a)):lerp(b,tint,veil*(1.-.31*ridge));
     // The pressure cue and specular rim scale independently of the 1-pixel
     // antialiasing fringe. The opposite reflection is softer and narrower.
     float top=saturate(.5-p.y/rect.w-.16*p.x/rect.z);
     float2 local=(i.pos.xy-interaction.xy)/(88.*s);
     float glint=saturate(material.w)/(1.+dot(local,local));
+    if(configured){
+        float2 delta=(i.pos.xy-interaction.xy)/max(1.,pointerOptics.y);
+        float k=saturate(1.-dot(delta,delta));
+        glint=saturate(material.w)*k*k*ridge;
+    }
     float key=saturate(dot(normal,float2(-.46,-.888)));
     float bounce=saturate(dot(normal,float2(.70,.714)));
-    float gloss=clamp(optics.z,0.,2.);
-    float rim=1.-smoothstep(.12*s,.12*s+1.,abs(depth-.57*s));
+    float gloss=clamp(optics.z,0.,configured?2.5:2.);
+    float rim=1.-smoothstep(.12*s,.12*s+(edgeOnly?max(1.4,aa*1.30):1.),abs(depth-.57*s));
     float shine=.13+.34*key*key+.29*bounce*bounce*bounce+.36*glint;
-    float bevelLight=.16*ridge*(key+.62*bounce)+.042*top*top+.065*glint;
+    float bevelLight=.16*ridge*(key+.62*bounce)+(configured?0.:.042*top*top)+.065*glint;
     // Two curved reflections follow the sphere, in normalized coordinates
     // so the highlights don't shrink when dragging a window across displays.
     float arc=depth/max(1.,extent);
@@ -196,7 +271,8 @@ float4 glass(V i) : SV_Target {
     bevelLight+=dome*(.42*mainArc+.18*softArc+.085*top*key);
     c*=1.-.09*ridge*(1.-key)*gloss;
     c=lerp(c,float3(1.,1.,1.),saturate(gloss*(bevelLight+rim*shine*(1.-.48*isLight))));
-    return float4(c,saturate(optics.y)*(1.-smoothstep(-.62,.62,d)));
+    float coverage=edgeOnly?1.-smoothstep(bevel*.45,bevel,depth):1.;
+    return float4(c,coverage*saturate(optics.y)*(1.-smoothstep(-aa,aa,d)));
 }
 )hlsl";
 
@@ -208,8 +284,9 @@ class Renderer {
         Lens lens;
         float width, height, mode;
         std::uint32_t accent;
+        Coating coating;
     };
-    static_assert(sizeof(Params) == 96, "Glass cbuffer layout mismatch");
+    static_assert(sizeof(Params) == 128, "Glass cbuffer layout mismatch");
 
 public:
     Renderer() = default;
@@ -259,16 +336,27 @@ public:
                  ID3D11ShaderResourceView* scene, UINT width, UINT height,
                  const Lens* lenses, std::size_t count, bool drawBackground = false,
                  std::uint32_t accent = 0) {
+        return DrawSurfaces(ctx,target,scene,width,height,lenses,count,drawBackground,accent,nullptr,false);
+    }
+    HRESULT DrawSurfaces(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* target,
+                 ID3D11ShaderResourceView* scene,UINT width,UINT height,const Lens* lenses,
+                 std::size_t count,bool drawBackground,std::uint32_t accent,const Coating* coatings,bool desktop) {
         HRESULT hr = Check(ctx, target, width, height);
         if (FAILED(hr)) return hr;
-        if (!scene || (count && !lenses) || !OnDevice(scene)) return E_INVALIDARG;
-        D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
-        scene->GetDesc(&desc);
-        if (desc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D) return E_INVALIDARG;
-        Ptr<ID3D11Resource> src, dst;
-        scene->GetResource(&src);
-        target->GetResource(&dst);
-        if (src.Get() == dst.Get()) return E_INVALIDARG;
+        if (count && !lenses) return E_INVALIDARG;
+        if (desktop) {
+            if(drawBackground || !coatings)return E_INVALIDARG;
+            scene=nullptr; // The OS backdrop is never bound as a texture.
+        } else {
+            if (!scene || !OnDevice(scene)) return E_INVALIDARG;
+            D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
+            scene->GetDesc(&desc);
+            if (desc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D) return E_INVALIDARG;
+            Ptr<ID3D11Resource> src, dst;
+            scene->GetResource(&src);
+            target->GetResource(&dst);
+            if (src.Get() == dst.Get()) return E_INVALIDARG;
+        }
         if (!drawBackground && !count) return S_FALSE;
 
         Begin(target, width, height);
@@ -280,8 +368,8 @@ public:
             commands_->PSSetShader(blit_.Get(), nullptr, 0);
             commands_->Draw(3, 0);
         }
-        commands_->OMSetBlendState(blend_.Get(), nullptr, ~0u);
-        commands_->PSSetShader(glass_.Get(), nullptr, 0);
+        commands_->OMSetBlendState(desktop?desktopBlend_.Get():blend_.Get(), nullptr, ~0u);
+        commands_->PSSetShader(desktop?desktop_.Get():glass_.Get(), nullptr, 0);
         for (std::size_t i = 0; i < count; ++i) {
             const Lens& p = lenses[i];
             if (!(p.w > 0 && p.h > 0 && p.opacity > 0 && p.scale > 0) ||
@@ -292,16 +380,19 @@ public:
                 !std::isfinite(p.down) || !std::isfinite(p.style) ||
                 !std::isfinite(p.scale) || !std::isfinite(p.opacity) ||
                 !std::isfinite(p.gloss) || !std::isfinite(p.light) ||
+                !std::isfinite(p.pointerBend) || !std::isfinite(p.pointerRadius) ||
+                !std::isfinite(p.pairedBend) || !std::isfinite(p.pairedAngle) ||
                 !(p.clipRight > p.clipLeft && p.clipBottom > p.clipTop)) continue;
+            const float fringe=p.style<0.f?2.f:1.f;
             const D3D11_RECT clip{
-                Bound((std::max)(std::floor(p.x - 1), p.clipLeft), width),
-                Bound((std::max)(std::floor(p.y - 1), p.clipTop), height),
-                Bound((std::min)(std::ceil(p.x + p.w + 1), p.clipRight), width),
-                Bound((std::min)(std::ceil(p.y + p.h + 1), p.clipBottom), height)
+                Bound((std::max)(std::floor(p.x-fringe), p.clipLeft), width),
+                Bound((std::max)(std::floor(p.y-fringe), p.clipTop), height),
+                Bound((std::min)(std::ceil(p.x+p.w+fringe), p.clipRight), width),
+                Bound((std::min)(std::ceil(p.y+p.h+fringe), p.clipBottom), height)
             };
             if (clip.right <= clip.left || clip.bottom <= clip.top) continue;
             commands_->RSSetScissorRects(1, &clip);
-            Parameters(p, width, height, 0.f, accent);
+            Parameters(p, width, height, 0.f, accent, coatings?coatings[i]:Coating{});
             commands_->Draw(3, 0);
         }
         return Submit(ctx);
@@ -361,6 +452,7 @@ private:
         if (FAILED(hr = pixel("blit", blit_))) return hr;
         if (FAILED(hr = pixel("glass", glass_))) return hr;
 
+        if (FAILED(hr = pixel("desktop", desktop_))) return hr;
         D3D11_BUFFER_DESC buffer{};
         buffer.ByteWidth = sizeof(Params);
         buffer.Usage = D3D11_USAGE_DEFAULT;
@@ -391,7 +483,10 @@ private:
         rt.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
         rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
         rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-        return device->CreateBlendState(&b, &blend_);
+        if (FAILED(hr=device->CreateBlendState(&b,&blend_))) return hr;
+        rt.SrcBlend=D3D11_BLEND_ONE;
+        rt.DestBlend=rt.DestBlendAlpha=D3D11_BLEND_INV_SRC1_ALPHA;
+        return device->CreateBlendState(&b,&desktopBlend_);
     }
 
     void Begin(ID3D11RenderTargetView* target, UINT width, UINT height) {
@@ -408,8 +503,8 @@ private:
     }
 
     void Parameters(const Lens& lens, UINT width, UINT height,
-                    float mode=0, std::uint32_t accent=0) {
-        const Params p{lens, float(width), float(height), mode, accent};
+                    float mode=0, std::uint32_t accent=0, Coating coating={}) {
+        const Params p{lens, float(width), float(height), mode, accent,coating};
         commands_->UpdateSubresource(params_.Get(), 0, nullptr, &p, 0, 0);
     }
 
@@ -424,11 +519,11 @@ private:
     Ptr<ID3D11Device> device_;
     Ptr<ID3D11DeviceContext> commands_;
     Ptr<ID3D11VertexShader> vertex_;
-    Ptr<ID3D11PixelShader> backdrop_, blit_, glass_;
+    Ptr<ID3D11PixelShader> backdrop_, blit_, glass_, desktop_;
     Ptr<ID3D11Buffer> params_;
     Ptr<ID3D11SamplerState> sampler_;
     Ptr<ID3D11RasterizerState> raster_;
-    Ptr<ID3D11BlendState> blend_;
+    Ptr<ID3D11BlendState> blend_,desktopBlend_;
 };
 
 } // namespace ice_glass::dx11

@@ -28,7 +28,7 @@ try {
  $signed=Join-Path $stage 'signed.apk'
  $jar=Join-Path $stage 'classes.jar'
  Run (Join-Path $bt 'aapt2.exe') @('link','-I',$api,'--manifest',(Join-Path $src 'AndroidManifest.xml'),'-o',$file)
- $java=@((Get-ChildItem (Join-Path $src 'java') -Recurse -Filter '*.java').FullName)
+ $java=@((Get-ChildItem (Join-Path $src 'java') -Recurse -Filter 'NdkGallerySmoke.java').FullName)
  Run (Join-Path $JavaHome 'bin\javac.exe') (@('-encoding','UTF-8','--release','8','-classpath',$api,'-d',$classes)+$java)
  Run (Join-Path $JavaHome 'bin\jar.exe') @('cf',$jar,'-C',$classes,'.')
  Run (Join-Path $bt 'd8.bat') @('--lib',$api,'--min-api','26','--output',$dex,$jar)
@@ -40,17 +40,17 @@ try {
  $installed=$true
  $argsTest=@('-s',$Serial,'shell','am','instrument','-w','-r')
  if($Visual){$argsTest+=@('-e','visual',$Visual)}
- $argsTest+='dev.caesarui.gallery.qa/.GallerySmoke'
+ $argsTest+='dev.caesarui.gallery.qa/.NdkGallerySmoke'
  $result=& $adb @argsTest
  $result
  $joined=$result -join [char]10
- if($LASTEXITCODE -or ($joined -notmatch 'PASS pages=18') -or ($joined -notmatch 'INSTRUMENTATION_CODE: -1')) {
+ if($LASTEXITCODE -or ($joined -notmatch 'PASS NDK pages=19') -or ($joined -notmatch 'INSTRUMENTATION_CODE: -1')) {
    throw 'Device gallery smoke tests failed.'
  }
  if($Visual){
    $local=Join-Path $out 'visual'
    New-Item -ItemType Directory -Force -Path $local | Out-Null
-   Run $adb @('-s',$Serial,'pull',"/sdcard/Android/data/dev.caesarui.gallery/files/visual-$Visual",$local)
+   Run $adb @('-s',$Serial,'pull',"/sdcard/Android/data/dev.caesarui.gallery/files/ndk-smoke",$local)
  }
 } finally {
  if($installed){ & $adb -s $Serial uninstall dev.caesarui.gallery.qa | Out-Null }

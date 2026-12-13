@@ -19,7 +19,6 @@
 
 namespace caesar_gallery {
 namespace data_detail {
-inline ice_glass::Theme* theme = nullptr;
 inline bool reduced = false;
 inline ImFont *bold=nullptr, *captionFont=nullptr, *digits=nullptr;
 inline int view=0, chartView=0, workload=0;
@@ -51,12 +50,8 @@ inline bool filter_field(const char* id,const char* hint,std::string& query,
     return true;
 }
 inline void surface(ImVec2 a, ImVec2 b, float d, bool glass = false) {
-    if (glass && theme) {
-        theme->surface(a,b,15);
-        return;
-    }
-    caesarui::GlassSurface(ImGui::GetWindowDrawList(),a,b,16*d,
-                           ink(ImGuiCol_FrameBg,.54f),ink(ImGuiCol_Border,.58f),0,0,.34f);
+    caesarui::GlassSurface(ImGui::GetWindowDrawList(),a,b,(glass?15.f:16.f)*d,
+                           ink(ImGuiCol_FrameBg,.54f),ink(ImGuiCol_Border,.58f),0,0,.34f,caesarui::SurfacePart::Panel);
 }
 
 struct Record {
@@ -287,7 +282,7 @@ inline void calendar(float d) {
     const float rowH=(std::min)(46*d,(std::max)(34*d,cell));
     const float h=122*d+rowH*6;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{18*d,18*d});
-    if (ImGui::BeginChild("month",{cw,h},ImGuiChildFlags_Borders)) {
+    if (caesarui::BeginMaterialChild("month",{cw,h},ImGuiChildFlags_Borders)) {
         auto a=ImGui::GetCursorScreenPos();
         char title[64]; std::snprintf(title,sizeof title,tr("%04d   /   %02u","%04d 年  %u 月"),int(date.year()),unsigned(date.month()));
         auto* dl=ImGui::GetWindowDrawList();
@@ -333,7 +328,7 @@ inline void calendar(float d) {
     }
     ImGui::EndChild();
     if (columns) ImGui::SameLine(0,gap);
-    if (ImGui::BeginChild("events",{0,columns?h:310*d},ImGuiChildFlags_Borders)) {
+    if (caesarui::BeginMaterialChild("events",{0,columns?h:310*d},ImGuiChildFlags_Borders)) {
         if (bold) ImGui::PushFont(bold);
         ImGui::TextUnformatted(tr("Timeline","时间线"));
         if (bold) ImGui::PopFont();
@@ -482,9 +477,15 @@ inline void logs(float d) {
         std::snprintf(doc,sizeof doc,"%s",sample);
     }
     const bool wide=width()>570*d;
+    const auto editor=ImGui::GetCursorScreenPos();
+    const float editorW=wide?width()*.5f:(std::max)(1.f,width()-1);
+    const bool styled=caesarui::PaintPart(ImGui::GetWindowDrawList(),editor,{editor.x+editorW,editor.y+169*d},
+        ImGui::GetStyle().FrameRounding,ink(ImGuiCol_FrameBg),caesarui::SurfacePart::Body);
+    if(styled)ImGui::PushStyleColor(ImGuiCol_FrameBg,ImVec4(0,0,0,0));
     if (ImGui::InputTextMultiline("##markdown",doc,sizeof doc,{wide?width()*.5f:-1,169*d})) edited=true;
+    if(styled)ImGui::PopStyleColor();
     if (wide) ImGui::SameLine();
-    if (ImGui::BeginChild("##rendered",{0,169*d},ImGuiChildFlags_Borders)) {
+    if (caesarui::BeginMaterialChild("##rendered",{0,169*d},ImGuiChildFlags_Borders)) {
         bool code=false;
         const std::string md{doc};
         for (size_t pos=0;pos<md.size();) {
@@ -504,7 +505,7 @@ inline void logs(float d) {
 inline void skeleton(float d) {
     static bool loading=true;
     caesarui::Checkbox(tr("Loading###loading","加载中###loading"),loading,false,reduced);
-    if (!loading) { ImGui::TextDisabled(tr("No collections to display","暂无集合")); return; }
+    if (!loading) { ImGui::TextDisabled("%s",tr("No collections to display","暂无集合")); return; }
     const float w=width();
     for (int i=0;i<4;++i) {
         auto p=ImGui::GetCursorScreenPos();
@@ -517,9 +518,9 @@ inline void skeleton(float d) {
     }
 }
 } // namespace data_detail
-inline void set_data_theme(ice_glass::Theme* t,bool reduced_motion=false,ImFont* strong=nullptr,ImFont* caption=nullptr,ImFont* mono=nullptr) {
+inline void set_data_theme(ice_glass::Theme*,bool reduced_motion=false,ImFont* strong=nullptr,ImFont* caption=nullptr,ImFont* mono=nullptr) {
     data_detail::bold=strong; data_detail::captionFont=caption; data_detail::digits=mono;
-    data_detail::theme=t; data_detail::reduced=reduced_motion;
+    data_detail::reduced=reduced_motion;
 }
 inline void data_page(float dpi) {
     using namespace data_detail;
@@ -712,14 +713,14 @@ inline void charts_page(float dpi) {
         ImGui::TextDisabled(tr("Application frame time   /   %d frames","应用帧耗时   /   最近 %d 帧"),history.length);
     } else if (scene>=3 && scene<=5) {
         static float value=68;
-        ImGui::TextDisabled(tr("Allocation   /   sample data","占比   /   示例数据"));
+        ImGui::TextDisabled("%s",tr("Allocation   /   sample data","占比   /   示例数据"));
         ring("##share",scene-3,value*.01f,dpi);
         caesarui::Slider("##allocation",value,0,100,(std::max)(1.f,width()-84*dpi),reduced);
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();
         ImGui::Text("%.0f%%",value);
     } else if (scene==6) {
-        ImGui::TextDisabled(tr("Sample week   /   00:00 to 23:00","一周示例   /   00:00 至 23:00"));
+        ImGui::TextDisabled("%s",tr("Sample week   /   00:00 to 23:00","一周示例   /   00:00 至 23:00"));
         heatmap(dpi);
     } else {
         if (width()>400*dpi) ImGui::SameLine();
@@ -774,7 +775,7 @@ inline int table_stress(float height) {
 inline int button_stress(float d,float height) {
     int submitted=0;
     static int chosen=-1;
-    if (ImGui::BeginChild("##buttons",{0,height},ImGuiChildFlags_Borders)) {
+    if (caesarui::BeginMaterialChild("##buttons",{0,height},ImGuiChildFlags_Borders)) {
         const float gap=ImGui::GetStyle().ItemSpacing.x, w=width();
         const int cols=(std::max)(1,int((w+gap)/(72*d+gap)));
         const float item=(std::max)(1.f,std::floor((w+gap)/float(cols)-gap));
@@ -846,7 +847,7 @@ inline void lifecycle_stress(float d,float height,int scene) {
         auto& s=ImGui::GetStyle();
         const ImGuiStyle original=s;
         ice_glass::apply(s,d,alt?ice_glass::Mode::HighContrast:ice_glass::Mode::Dark);
-        if (ImGui::BeginChild("##theme_sample",{0,150*d},ImGuiChildFlags_Borders)) {
+        if (caesarui::BeginMaterialChild("##theme_sample",{0,150*d},ImGuiChildFlags_Borders)) {
             static float value=.65f; static bool selected=true;
             ImGui::TextUnformatted(alt?tr("High contrast","高对比度"):tr("Dark","深色"));
             caesarui::Checkbox(tr("Selected###selected","已选中###selected"),selected,false,reduced);
@@ -884,7 +885,7 @@ inline void performance_page(float dpi) {
     const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
     if (scene<5) ImGui::TextDisabled(tr("%d submitted    /    UI CPU %.3f ms","已提交 %d 项    /    CPU 耗时 %.3f ms"),submitted,ms);
     else ImGui::TextDisabled(tr("UI CPU: %.3f ms","CPU 耗时：%.3f ms"),ms);
-    ImGui::SetItemTooltip(tr("Workload submission only. Excludes GPU rendering and presentation.","只统计 CPU 提交示例界面的耗时，不含 GPU 渲染和画面显示。"));
+    ImGui::SetItemTooltip("%s",tr("Workload submission only. Excludes GPU rendering and presentation.","只统计 CPU 提交示例界面的耗时，不含 GPU 渲染和画面显示。"));
     ImGui::PopID();
 }
 } // namespace caesar_gallery

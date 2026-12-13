@@ -157,7 +157,7 @@ template<class Content>
 inline void panel(const char* id,float width,float pad,Content draw) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{pad,pad});
     ImGui::PushStyleColor(ImGuiCol_Border,ImGui::GetStyleColorVec4(ImGuiCol_Separator));
-    const bool visible=ImGui::BeginChild(id,{width,0},ImGuiChildFlags_AutoResizeY|
+    const bool visible=caesarui::BeginMaterialChild(id,{width,0},ImGuiChildFlags_AutoResizeY|
         ImGuiChildFlags_AlwaysAutoResize|ImGuiChildFlags_Borders,
         ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleColor();
@@ -181,7 +181,8 @@ inline bool row(const char* id,ImVec2 size,float s,bool selected=false,float res
         ImGui::PopID();
         auto* dl=ImGui::GetWindowDrawList();
         const float r=(tile?16:10)*s;
-        if (tile || selected) dl->AddRectFilled(a,b,ink(selected?ImGuiCol_Header:ImGuiCol_FrameBg),r);
+        if (tile || selected) FillPart(dl,a,b,ink(selected?ImGuiCol_Header:ImGuiCol_FrameBg),r,
+                selected?SurfacePart::Selection:SurfacePart::Panel);
         if (t+k>0) dl->AddRectFilled(a,b,ink(ImGuiCol_Text,.05f*t+.055f*k),r);
         if (selected || (tile && HighContrast()))
             dl->AddRect(a,b,ink(ImGuiCol_CheckMark,HighContrast()?1.f:.29f),r,0,HighContrast()?2*s:1.f);

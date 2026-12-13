@@ -45,7 +45,7 @@ inline bool Chip(const char* label, bool& selected, bool disabled=false) {
         auto* dl=ImGui::GetWindowDrawList();
         auto ink=Mix(Color(ImGuiCol_Text),Color(ImGuiCol_CheckMark),on);
         auto fill=Mix(Color(ImGuiCol_FrameBg),Color(ImGuiCol_Header),on);
-        GlassSurface(dl,a,b,h*.5f,Paint(fill),Paint(Mix(Color(ImGuiCol_Border),ink,on*.64f)),t,0,.18f);
+        GlassSurface(dl,a,b,h*.5f,Paint(fill),Paint(Mix(Color(ImGuiCol_Border),ink,on*.64f)),t,0,.18f,SurfacePart::Selection);
         DrawIcon(dl,selected?Icon::Check:Icon::Plus,{a.x+16*s,a.y+h*.5f},15*s,Paint(ink));
         TextAt({a.x+29*s,a.y+(h-ImGui::GetFontSize())*.5f},Paint(ink),label,End(label));
         FocusRing(a,b,h*.5f);
@@ -62,7 +62,7 @@ inline bool Stepper(const char* id,int& value,int low,int high,int step=1,float 
     char buf[24]{};
     const ImVec2 a=ImGui::GetCursorScreenPos(),b{a.x+w,a.y+h};
     auto* dl=ImGui::GetWindowDrawList();
-    GlassSurface(dl,a,b,h*.5f,Paint(Color(ImGuiCol_FrameBg)),Paint(Color(ImGuiCol_Border)),0,0,.45f);
+    GlassSurface(dl,a,b,h*.5f,Paint(Color(ImGuiCol_FrameBg)),Paint(Color(ImGuiCol_Border)),0,0,.45f,SurfacePart::Track);
     ImGui::PushID(id);
     ImGui::BeginGroup();
     const int before=value;
@@ -102,7 +102,7 @@ inline bool Accordion(const char* label, bool& open, const char* details, float 
     const float r=(12+7*alpha)*s;
     auto* dl=ImGui::GetWindowDrawList();
     GlassSurface(dl,a,b,r,Paint(Mix(Color(ImGuiCol_ChildBg),Color(ImGuiCol_FrameBg),t*.45f)),
-                 Paint(Fade(Color(ImGuiCol_Border),HighContrast()?1.f:.54f)),t,0,.30f);
+                 Paint(Fade(Color(ImGuiCol_Border),HighContrast()?1.f:.54f)),t,0,.30f,SurfacePart::Panel);
     instrument_detail::Label(dl,{a.x+inset,a.y},{b.x-40*s,a.y+h},Paint(Color(ImGuiCol_Text)),label,0);
     if(w>44*s) {
         const float ang=k*3.14159265f,co=std::cos(ang),sn=std::sin(ang);
@@ -124,6 +124,19 @@ inline bool Accordion(const char* label, bool& open, const char* details, float 
     return hit;
 }
 
+inline void LinearProgress(float fraction,ImVec2 size={0,0}){
+    using namespace component_detail;
+    if(!(size.x>0))size.x=(std::max)(1.f,ImGui::GetContentRegionAvail().x);
+    if(!(size.y>0))size.y=std::round(8*Scale());
+    ImGui::Dummy(size);
+    if(!ImGui::IsItemVisible())return;
+    const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
+    const float radius=size.y*.5f;
+    auto* dl=ImGui::GetWindowDrawList();
+    FillPart(dl,a,b,Paint(Color(ImGuiCol_FrameBg)),radius,SurfacePart::Track);
+    if(fraction>0)dl->AddRectFilled(a,{a.x+size.x*(std::min)(1.f,fraction),b.y},Paint(AccentColor()),radius);
+}
+
 inline void CircularProgress(float fraction,float diameter=0) {
     using namespace component_detail;
     if(!(diameter>0)) diameter=ImGui::GetFrameHeight();
@@ -133,6 +146,7 @@ inline void CircularProgress(float fraction,float diameter=0) {
     const float r=diameter*.425f,thickness=diameter*.103f;
     const ImVec2 center{a.x+diameter*.5f,a.y+diameter*.5f};
     auto* dl=ImGui::GetWindowDrawList();
+    PaintPart(dl,a,ImGui::GetItemRectMax(),diameter*.5f,Paint(Color(ImGuiCol_FrameBg)),SurfacePart::Track);
     dl->AddCircle(center,r,Paint(Color(ImGuiCol_Border)),48,thickness);
     if(fraction>0) {
         const float stop=-1.57079633f+6.28318531f*(std::min)(1.f,fraction);
@@ -204,7 +218,7 @@ public:
                 pause=ImGui::IsItemHovered() || (ImGui::GetIO().NavVisible && ImGui::IsItemFocused());
                 auto* dl=ImGui::GetWindowDrawList();
                 GlassSurface(dl,a,{a.x+w,a.y+h},17*s,Paint(Color(ImGuiCol_PopupBg)),
-                             Paint(Color(ImGuiCol_Border)),pause?1.f:0.f,0,0);
+                             Paint(Color(ImGuiCol_Border)),pause?1.f:0.f,0,0,SurfacePart::Popup);
                 const ImVec2 mark{a.x+21*s,a.y+h*.5f};
                 const ImU32 ink=Paint(Status(e.kind));
                 if(e.kind==Severity::Success) DrawIcon(dl,Icon::Check,mark,18*s,ink);

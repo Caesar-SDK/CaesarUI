@@ -1,5 +1,6 @@
 #pragma once
 #include <caesarui/instruments.hpp>
+#include <caesarui/glass.hpp>
 #include <string_view>
 #include <vector>
 
@@ -7,14 +8,18 @@ namespace caesarui {
 namespace popover_detail {
 inline float MenuGap(float s) { return std::round(12*s); }
 inline ImVec2 MenuPadding(float s) { return {12*s,9*s}; }
-inline void PaintPanel() {
+inline void PaintPanel(const GlassSurfaces* glass=nullptr,const GlassOptions& options={},const SurfaceStyle* style=nullptr) {
     using namespace instrument_detail;
     auto* dl=ImGui::GetWindowDrawList();
     auto* vp=ImGui::GetMainViewport();
     const auto a=ImGui::GetWindowPos(), size=ImGui::GetWindowSize();
     dl->PushClipRect(vp->Pos,{vp->Pos.x+vp->Size.x,vp->Pos.y+vp->Size.y},false);
-    GlassSurface(dl,a,{a.x+size.x,a.y+size.y},ImGui::GetStyle().PopupRounding,
-                 Paint(Color(ImGuiCol_PopupBg)),Paint(Color(ImGuiCol_Border)),0,0,1.7f);
+    const ImVec2 b{a.x+size.x,a.y+size.y};
+    if(glass && style)glass->Paint(a,b,ImGui::GetStyle().PopupRounding/material_detail::scale(glass->dpi),*style,
+        {.role=ImGuiCol_PopupBg,.part=SurfacePart::Popup});
+    else if(glass)glass->Paint(a,b,options);
+    else GlassSurface(dl,a,b,ImGui::GetStyle().PopupRounding,
+                      Paint(Color(ImGuiCol_PopupBg)),Paint(Color(ImGuiCol_Border)),0,0,1.7f,SurfacePart::Popup);
     dl->PopClipRect();
 }
 } // namespace popover_detail
@@ -22,7 +27,8 @@ inline void PaintPanel() {
 // Place immediately after the trigger. Call ImGui::OpenPopup(id) when the
 // trigger fires, then BeginPopover every frame. End only on a true return.
 // The host supplies the desired outer dimensions in screen pixels.
-inline bool BeginPopover(const char* id, ImVec2 desired={}, ImVec2 padding={-1,-1}) {
+inline bool BeginPopoverImpl(const char* id, ImVec2 desired, ImVec2 padding,
+                         const GlassSurfaces* glass,const GlassOptions& options,const SurfaceStyle* style) {
     using namespace instrument_detail;
     const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
     const bool open=ImGui::IsPopupOpen(id);
@@ -50,8 +56,15 @@ inline bool BeginPopover(const char* id, ImVec2 desired={}, ImVec2 padding={-1,-
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha,ImGui::GetStyle().Alpha*(.45f+.55f*Clamp01(t)));
     const bool visible=ImGui::BeginPopup(id,ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoMove);
     if(!visible) {ImGui::PopStyleVar(3);return false;}
-    popover_detail::PaintPanel();
+    popover_detail::PaintPanel(glass,options,style);
     return true;
+}
+inline bool BeginPopover(const char* id,ImVec2 size={},ImVec2 padding={-1,-1},
+                         const GlassSurfaces* glass=nullptr,const GlassOptions& options={}) {
+    return BeginPopoverImpl(id,size,padding,glass,options,nullptr);
+}
+inline bool BeginPopover(const char* id,ImVec2 size,ImVec2 padding,const GlassSurfaces& frame,const SurfaceStyle& style) {
+    return BeginPopoverImpl(id,size,padding,&frame,{},&style);
 }
 inline void EndPopover() {
     ImGui::EndPopup();
@@ -59,12 +72,21 @@ inline void EndPopover() {
 }
 
 // Menu height uses the same line, gap and padding as the native menu rows.
-inline bool BeginMenuPopover(const char* id, int rows, float width=0) {
+inline bool BeginMenuPopover(const char* id, int rows, float width=0,
+                             const GlassSurfaces* glass=nullptr,const GlassOptions& options={}) {
     const float s=instrument_detail::Scale();
     const auto pad=popover_detail::MenuPadding(s);
     rows=(std::max)(1,rows);
     const float height=std::ceil(rows*ImGui::GetTextLineHeight()+(rows-1)*popover_detail::MenuGap(s)+2*pad.y);
-    return BeginPopover(id,{width,height},pad);
+    return BeginPopover(id,{width,height},pad,glass,options);
+}
+
+inline bool BeginMenuPopover(const char* id,int rows,float width,const GlassSurfaces& frame,const SurfaceStyle& style) {
+    const float s=instrument_detail::Scale();
+    const auto pad=popover_detail::MenuPadding(s);
+    rows=(std::max)(1,rows);
+    const float height=std::ceil(rows*ImGui::GetTextLineHeight()+(rows-1)*popover_detail::MenuGap(s)+2*pad.y);
+    return BeginPopover(id,{width,height},pad,frame,style);
 }
 
 // Paint behind the native menu row, keeping its keyboard navigation, submenu
@@ -95,7 +117,7 @@ inline bool MenuRow(DrawItem draw, bool enabled, bool selected) {
     const ImVec2 a{l.x-10*s,l.y+2*s}, b{r.x+4*s,r.y-2*s};
     layers.SetCurrentChannel(list,0);
     if (enabled && (hot || keys || childOpen || selected) && b.x>a.x && b.y>a.y) {
-        list->AddRectFilled(a,b,ImGui::GetColorU32(hot?ImGuiCol_HeaderHovered:ImGuiCol_Header),9*s);
+        FillPart(list,a,b,ImGui::GetColorU32(hot?ImGuiCol_HeaderHovered:ImGuiCol_Header),9*s);
         if(keys) list->AddRect(a,b,ImGui::GetColorU32(ImGuiCol_NavCursor),9*s,0,1.5f*s);
     }
     layers.Merge(list);
@@ -157,7 +179,7 @@ inline void GlassItemTooltip(const char* text) {
         dl->PushClipRect(vp->Pos,{vp->Pos.x+vp->Size.x,vp->Pos.y+vp->Size.y},false);
         GlassSurface(dl,pos,{pos.x+wh.x,pos.y+wh.y},10*s,
             Paint(Fade(Color(ImGuiCol_PopupBg),HighContrast()?1.f:.55f)),
-            Paint(Fade(Color(ImGuiCol_Border),HighContrast()?1.f:.54f)),0.f,0.f,.7f);
+            Paint(Fade(Color(ImGuiCol_Border),HighContrast()?1.f:.54f)),0.f,0.f,.7f,SurfacePart::Popup);
         dl->PopClipRect();
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+width);
         ImGui::TextUnformatted(text);
@@ -258,7 +280,7 @@ inline bool SearchableSelect(const char* id, int& selected, std::string& query,
                     const bool hot=ImGui::IsItemHovered();
                     const float radius=std::round(10*s);
                     if(hot || row==cursor || i==selected)
-                        dl->AddRectFilled(l,r,ImGui::GetColorU32(hot?ImGuiCol_HeaderHovered:ImGuiCol_Header),radius);
+                        FillPart(dl,l,r,ImGui::GetColorU32(hot?ImGuiCol_HeaderHovered:ImGuiCol_Header),radius);
                     Label(dl,{l.x+12*s,l.y},{r.x-31*s,r.y},ImGui::GetColorU32(ImGuiCol_Text),items[i],0.f);
                     if(i==selected && rowWidth>46*s)
                         Tick(dl,{r.x-16*s,(l.y+r.y)*.5f},s,ImGui::GetColorU32(ImGuiCol_CheckMark));
