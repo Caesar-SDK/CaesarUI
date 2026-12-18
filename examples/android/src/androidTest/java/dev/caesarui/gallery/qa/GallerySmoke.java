@@ -45,7 +45,12 @@ public final class GallerySmoke extends Instrumentation {
     }
     private static void click(Activity a,String en,String zh) {
         for(TextView t:labels(a)) if((en.contentEquals(t.getText())||zh.contentEquals(t.getText())) && t.isClickable()){
-            require(t.performClick(),"click not handled: "+en);return;
+            if(t instanceof android.widget.CompoundButton){
+                android.widget.CompoundButton toggle=(android.widget.CompoundButton)t;
+                boolean before=toggle.isChecked();toggle.performClick();
+                require(before!=toggle.isChecked(),"toggle not handled: "+en);
+            }else require(t.performClick(),"click not handled: "+en);
+            return;
         }
         throw new AssertionError("action not found: "+en);
     }
@@ -193,6 +198,30 @@ public final class GallerySmoke extends Instrumentation {
                 for(int page:new int[]{0,3,7,9,10}){
                     go(a,go,page);
                     snap(a,(m==0?"dark-zh-":"light-en-")+page);
+                    if(page==9){
+                        String[] styles={"Frosted glass","Acrylic","Solid"};
+                        String[] localized={"磨砂玻璃","亚克力","实色"};
+                        for(int j=0;j<styles.length;j++){
+                            final int i=j;
+                            main(()->click(a,styles[i],localized[i]));
+                            snap(a,(m==0?"dark-zh-":"light-en-")+"material-"+j);
+                            if(m==1&&j==2)main(()->{
+                                View root=a.findViewById(android.R.id.content);
+                                android.widget.SeekBar slider=(android.widget.SeekBar)first(root,w->
+                                    w instanceof android.widget.SeekBar && "Lens position".contentEquals(
+                                        w.getContentDescription()==null?"":w.getContentDescription()));
+                                require(slider!=null,"light solid slider missing");
+                                android.graphics.drawable.Drawable thumb=slider.getThumb();
+                                android.graphics.Rect old=thumb.copyBounds();
+                                Bitmap probe=Bitmap.createBitmap(40,30,Bitmap.Config.ARGB_8888);
+                                thumb.setBounds(0,0,40,30);
+                                thumb.draw(new android.graphics.Canvas(probe));
+                                thumb.setBounds(old);
+                                require(probe.getPixel(20,15)==android.graphics.Color.WHITE,"light solid slider must be white");
+                                probe.recycle();
+                            });
+                        }
+                    }
                     if(page==0){
                         checkHero(a);
                         main(()->click(a,"Browse","目录"));
@@ -270,10 +299,37 @@ public final class GallerySmoke extends Instrumentation {
             });
             go(a,go,9);
             main(()->{
-                click(activity,"Frosted","磨砂");
-                require(labels(activity).stream().anyMatch(t->!t.isClickable() &&
-                    ("Frosted".contentEquals(t.getText())||"磨砂".contentEquals(t.getText()))),"material picker did not update");
+                String[] en={"Frosted glass","Acrylic","Solid","Liquid glass"};
+                String[] zh={"磨砂玻璃","亚克力","实色","液态玻璃"};
+                View root=activity.findViewById(android.R.id.content);
+                android.widget.SeekBar frost=(android.widget.SeekBar)first(root,w->w instanceof android.widget.SeekBar &&
+                    ("Frost".contentEquals(w.getContentDescription()==null?"":w.getContentDescription())||
+                     "磨砂强度".contentEquals(w.getContentDescription()==null?"":w.getContentDescription())));
+                require(frost!=null,"frost slider missing");
+                for(int i=0;i<en.length;i++){
+                    final int n=i;click(activity,en[i],zh[i]);
+                    require(labels(activity).stream().anyMatch(t->!t.isClickable() &&
+                        (en[n].contentEquals(t.getText())||zh[n].contentEquals(t.getText()))),"material picker did not update");
+                    if(i==2)require(!frost.isEnabled(),"solid exposes glass frost");
+                }
+                int original=frost.getProgress();
+                frost.setProgress(0);
+                click(activity,en[0],zh[0]);require(frost.getProgress()!=0,"frost overrides leaked to another material");
+                click(activity,en[3],zh[3]);require(frost.getProgress()==0,"explicit zero was lost");
+                click(activity,"Reset this material","恢复当前材质");require(frost.getProgress()==original,"reset did not restore preset");
                 require(label(activity,"Edge light","边缘高光"),"material slider labels missing");
+                if(android.os.Build.VERSION.SDK_INT>=33 && frost.isEnabled()){
+                    click(activity,"Override button frost","单独调节按钮磨砂");
+                    android.widget.SeekBar local=(android.widget.SeekBar)first(root,w->w instanceof android.widget.SeekBar &&
+                        ("Button frost".contentEquals(w.getContentDescription()==null?"":w.getContentDescription())||
+                         "按钮磨砂".contentEquals(w.getContentDescription()==null?"":w.getContentDescription())));
+                    require(local!=null&&local.isEnabled(),"local frost slider missing");
+                    local.setProgress(0);frost.setProgress(60);
+                    require(local.getProgress()==0,"shared edit overwrote local zero");
+                    click(activity,"Override button frost","单独调节按钮磨砂");
+                    require(!local.isEnabled()&&local.getProgress()==60,"removing local frost did not re-inherit");
+                    click(activity,"Reset this material","恢复当前材质");
+                }
             });
             String lightingReport=lighting(a,go);
             go(a,go,6);

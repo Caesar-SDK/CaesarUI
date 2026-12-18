@@ -13,7 +13,7 @@ final class OpticalGlass {
         "uniform float3 shape;" +
         "uniform float4 params;" +
         "uniform float4 lights;" +
-        "uniform float impact;" +
+        "uniform float impact;" + "uniform float4 coating;" +
         "half4 main(float2 p) {" +
         "  float2 local=p-lens.xy; float2 q=local/max(lens.z,1.0);" +
         "  float2 box=abs(local)-shape.xy+shape.z;" +
@@ -30,7 +30,7 @@ final class OpticalGlass {
         "  float2 dt=(p-lights.zw)/max(1.0,lens.z*1.22); float glint=impact/(1.0+dot(dt,dt)*3.8);" +
         "  float rim=smoothstep(0.84,1.0,r)*params.z;" +
         "  c=mix(c,half3(0.86,0.90,1.0),half(0.035+params.y*0.15+rim*(key*key*0.41+0.27*glint)+glint*0.055));" +
-        "  return half4(c,1.0);" +
+        "  return half4(mix(c,half3(coating.xyz),half(coating.w)),1.0);" +
         "}";
     static Shader create(Shader source) {
         if(unavailable)return null;
@@ -46,13 +46,15 @@ final class OpticalGlass {
     }
     static void update(Shader shader,float x,float y,float radius,float halfW,float halfH,float corners,
                        float power,float frost,float highlight,int material,
-                       float lx,float ly,float px,float py,float amount) {
+                       float lx,float ly,float px,float py,float amount,float cover,int tint) {
         RuntimeShader s=(RuntimeShader)shader;
         s.setFloatUniform("lens",x,y,radius);
         s.setFloatUniform("shape",halfW,halfH,corners);
-        float bend=material==3?power:material==4?power*.28f:0f;
+        float bend=material==3?power:material==4?power*.28f:material==2?power*.33f:0f;
         s.setFloatUniform("params",bend,frost,highlight,(float)material);
         s.setFloatUniform("lights",lx,ly,px,py);
         s.setFloatUniform("impact",amount);
+        s.setFloatUniform("coating",((tint>>16)&255)/255f,((tint>>8)&255)/255f,
+            (tint&255)/255f,Math.min(1f,Math.max(0f,cover)));
     }
 }

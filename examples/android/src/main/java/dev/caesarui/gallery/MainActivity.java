@@ -588,6 +588,14 @@ public final class MainActivity extends Activity {
         private final Path clip=new Path();
         private final RectF lensRect=new RectF();
         private final RectF lensShadow=new RectF();
+        private final RectF buttonSample=new RectF();
+        private Shader gpuButton;
+        private float coverage=.10f;
+        private float buttonFrost=Float.NaN;
+        void overrideButtonFrost(float value){buttonFrost=value;invalidate();}
+        void preset(int id,float bend,float blur,float highlight,float coating) {
+            material=id;refraction=bend;frost=blur;rim=highlight;coverage=coating;invalidate();
+        }
         GlassPreview(Context c,boolean interactive) {
             super(c);this.interactive=interactive;
             if(interactive){setFocusable(true);setClickable(true);setContentDescription(tr("Move glass lens","移动镜片"));}
@@ -662,7 +670,7 @@ public final class MainActivity extends Activity {
             glass=new BitmapShader(scene,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP);
             source=new BitmapShader(scene,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP);
             Matrix fit=new Matrix();fit.setScale(w/(float)bw,h/(float)bh);source.setLocalMatrix(fit);
-            if(Build.VERSION.SDK_INT>=33) gpuLens=OpticalGlass.create(source);
+            if(Build.VERSION.SDK_INT>=33){gpuLens=OpticalGlass.create(source);if(interactive)gpuButton=OpticalGlass.create(source);}
         }
         private void drawArt(Canvas c,float w,float h) {
             p.setStyle(Paint.Style.FILL);
@@ -733,15 +741,15 @@ public final class MainActivity extends Activity {
             optics.postTranslate(dp(2),-dp(1.5f));
             glass.setLocalMatrix(optics);
             p.setColor(Color.WHITE);
-            if(material==0 || material==5) {
+            if(k.mode==2 || material==0 || material==5) {
                 p.setColor(k.surface); c.drawRoundRect(lensRect,corners,corners,p); p.setColor(Color.WHITE);
             } else if(hardware && Build.VERSION.SDK_INT>=33) {
                 OpticalGlass.update(gpuLens,x,y,radius,halfW,halfH,corners,refraction,frost,rim,material,
-                    lightX,lightY,pointerX,pointerY,lighting.amount);
+                    lightX,lightY,pointerX,pointerY,lighting.amount,coverage,k.surface);
                 p.setShader(gpuLens);c.drawRoundRect(lensRect,corners,corners,p);p.setShader(null);
             } else {
                 p.setShader(material==3?glass:source);c.drawRoundRect(lensRect,corners,corners,p);p.setShader(null);
-                p.setColor(((int)(frost*(material==2||material==4?176:65))<<24)|(k.surface&0xffffff));
+                p.setColor(GlassScene.alpha(k.surface,Math.round(255*coverage)));
                 c.drawRoundRect(lensRect,corners,corners,p);
             }
             final float aimX=lightX-x,aimY=lightY-y;
@@ -766,14 +774,34 @@ public final class MainActivity extends Activity {
                     GlassScene.alpha(0xffffff,Math.round(27+128*rim)),0x00ffffff,Shader.TileMode.CLAMP));
                 p.setColor(Color.WHITE);c.drawRoundRect(lensRect,corners,corners,p);p.setShader(null);
             }
-            if(interactive && halfW>dp(50)){
-                p.setStyle(Paint.Style.FILL);p.setTextSize(dp(14));p.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+            if(interactive){
+                // The same material also paints a button-shaped sample, on
+                // the same image. Draw the labels after the optical pass.
+                final float bx=w*.20f, by=h*.18f, bw=Math.min(dp(52),w*.15f), bh=dp(17);
+                buttonSample.set(bx-bw,by-bh,bx+bw,by+bh);
+                p.setStyle(Paint.Style.FILL);
+                if(k.mode==2||material==0){
+                    p.setColor(k.surface);c.drawRoundRect(buttonSample,bh,bh,p);
+                }else if(hardware&&gpuButton!=null){
+                    OpticalGlass.update(gpuButton,bx,by,bh,bw,bh,bh,refraction,Float.isNaN(buttonFrost)?frost:buttonFrost,rim,material,
+                        lightX,lightY,lightX,lightY,0f,coverage,k.surface);
+                    p.setColor(Color.WHITE);p.setShader(gpuButton);
+                    c.drawRoundRect(buttonSample,bh,bh,p);p.setShader(null);
+                }else{
+                    p.setColor(Color.WHITE);p.setShader(source);
+                    c.drawRoundRect(buttonSample,bh,bh,p);p.setShader(null);
+                    p.setColor(GlassScene.alpha(k.surface,Math.round(255*coverage)));
+                    c.drawRoundRect(buttonSample,bh,bh,p);
+                }
+                p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(dp(1));p.setColor(k.mode==2?k.border:0x66ffffff);
+                c.drawRoundRect(buttonSample,bh,bh,p);
+                p.setStyle(Paint.Style.FILL);p.setTextSize(dp(13));p.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
                 p.setTextAlign(Paint.Align.CENTER);
-                p.setColor(0x58121c32);c.drawRoundRect(lensRect,corners,corners,p);
-                p.setColor(0xfffafbff);
-                String[] labels=k.zh?new String[]{"实色","透明","磨砂","液态玻璃","亚克力","浮层"}:
-                    new String[]{"Solid","Tint","Frosted","Liquid glass","Acrylic","Elevated"};
-                c.drawText(labels[material],x,y-(p.ascent()+p.descent())*.5f,p);
+                p.setColor(k.mode==1&&(material==0||coverage>.53f)?k.text:Color.WHITE);
+                if(k.mode!=2&&material!=0&&coverage<=.53f)p.setShadowLayer(dp(2),0,dp(1),0xe0151a28);
+                c.drawText(k.zh?"按钮":"Button",bx,by-(p.ascent()+p.descent())*.5f,p);
+                c.drawText(k.zh?"卡片":"Card",x,y-(p.ascent()+p.descent())*.5f,p);
+                p.clearShadowLayer();
             }
             if(!interactive) {
                 p.setStyle(Paint.Style.FILL);
@@ -800,50 +828,100 @@ public final class MainActivity extends Activity {
         k.add(card,bar,0);return bar;
     }
     private void material(){
-        LinearLayout card=k.card(tr("Glass and tint","玻璃与透光"));
+        LinearLayout card=k.card(tr("Four materials","四种材质"));
+        k.add(card,k.text(tr("Same button and card. Only the material changes.",
+            "同一个按钮和卡片，只切换表面的材质。"),14,k.muted));
         GlassPreview graphic=new GlassPreview(this,true);
-        card.addView(graphic,new LinearLayout.LayoutParams(-1,dp(185)));
-        String[] materials={tr("Solid","实色"),tr("Tint","透明"),tr("Frosted","磨砂"),
-            tr("Liquid","液态"),tr("Acrylic","亚克力"),tr("Elevated","浮层")};
-        TextView selected=k.text(materials[3],14,k.muted);
-        TextView[] pickers=new TextView[materials.length];
-        for(int start=0;start<6;start+=3){
-            final int offset=start;
+        k.add(card,graphic,10);
+        graphic.getLayoutParams().height=dp(197);
+        String[] names={tr("Liquid glass","液态玻璃"),tr("Frosted glass","磨砂玻璃"),
+            tr("Acrylic","亚克力"),tr("Solid","实色")};
+        final int[] ids={3,2,4,0}; // Stable renderer modes, not new material names.
+        final int[][] defaults={{78,8,76,10},{24,78,43,27},{8,24,22,60},{0,0,0,100}};
+        final int[][] values=new int[4][];
+        for(int i=0;i<4;i++)values[i]=defaults[i].clone();
+        final int[] mode={0};
+        TextView status=k.text(names[0],14,k.muted);
+        SeekBar[] meters=new SeekBar[4];
+        // Null inherits; zero deliberately disables frosting on the button.
+        final Integer[] localFrost=new Integer[4];
+        Switch own=new Switch(this);
+        own.setText(tr("Override button frost","单独调节按钮磨砂"));
+        own.setTextColor(k.text);own.setMinHeight(dp(48));
+        final SeekBar[] ownMeter={null}, positionMeter={null};
+        final Kit.SliderMaterial[] finishes=Kit.SliderMaterial.values();
+        final boolean[] syncing={false};
+        Runnable refresh=()->{
+            int i=mode[0];int[] v=values[i];
+            graphic.preset(ids[i],v[0]/100f,v[1]/100f,v[2]/100f,v[3]/100f);
+            boolean glass=ids[i]!=0&&k.mode!=2;
+            syncing[0]=true;
+            boolean canOverride=glass&&android.os.Build.VERSION.SDK_INT>=33;
+            Integer local=localFrost[i];
+            own.setEnabled(canOverride);
+            own.setChecked(canOverride&&local!=null);
+            ownMeter[0].setProgress(local==null?v[1]:local);
+            ownMeter[0].setEnabled(own.isChecked());
+            graphic.overrideButtonFrost(own.isChecked()?local/100f:Float.NaN);
+            syncing[0]=false;
+            for(int j=0;j<meters.length;j++)if(meters[j]!=null){
+                meters[j].setProgress(v[j]);meters[j].setEnabled(glass&&(j!=1||android.os.Build.VERSION.SDK_INT>=33));
+            }
+            k.sliderMaterial(positionMeter[0],finishes[i]);
+            k.sliderMaterial(ownMeter[0],finishes[i]);
+            for(SeekBar bar:meters)k.sliderMaterial(bar,finishes[i]);
+            status.setText(names[i]);
+        };
+        TextView[] pickers=new TextView[4];
+        for(int start=0;start<4;start+=2){
             LinearLayout row=k.row();
-            for(int j=0;j<3;j++){
-                final int i=offset+j;
-                TextView b=k.button(materials[i],()->{
-                    graphic.material=i;graphic.invalidate();selected.setText(materials[i]);
-                    for(int n=0;n<pickers.length;n++)if(pickers[n]!=null){
+            for(int j=start;j<start+2;j++){
+                final int i=j;
+                TextView b=k.button(names[i],()->{
+                    mode[0]=i;refresh.run();
+                    for(int n=0;n<pickers.length;n++){
                         pickers[n].setSelected(n==i);
                         pickers[n].setBackground(k.interactive(13,n==i?k.accent:k.field));
                         pickers[n].setTextColor(n==i?k.onAccent:k.text);
                     }
-                },i==3);
-                b.setSelected(i==3);pickers[i]=b;
+                },i==0);
+                pickers[i]=b;b.setSelected(i==0);
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(48),1);
-                if(j>0)lp.leftMargin=dp(6);
+                if(j!=start)lp.leftMargin=dp(8);
                 row.addView(b,lp);
             }
-            k.add(card,row,7);
+            k.add(card,row,8);
         }
-        k.add(card,selected,6);
-        SeekBar lensPosition=meter(card,tr("Lens position","镜片位置"),65,i->graphic.position(i/100f));
-        graphic.onDrag=lensPosition::setProgress;
-        meter(card,tr("Refraction","折射强度"),68,i->{graphic.refraction=i/100f;graphic.invalidate();});
-        meter(card,tr("Frost","雾面强度"),32,i->{graphic.frost=i/100f;graphic.invalidate();});
-        meter(card,tr("Edge light","边缘高光"),67,i->{graphic.rim=i/100f;graphic.invalidate();});
-        k.add(card,k.text(tr("Drag the lens to see the shared scene bend beneath it.",
-                             "拖动镜片，观察同一张底图从镜片边缘折过去。"),13,k.muted),9);
-        k.add(area,card,14);
-        LinearLayout sample=k.card(tr("Surface density","表面透光度"));
-        TextView swatch=k.text(tr("Preview surface","材质预览"),16,k.text);
-        swatch.setMinHeight(dp(64));swatch.setGravity(Gravity.CENTER);swatch.setBackground(k.panel(18,k.field));
-        k.add(sample,swatch);
-        meter(sample,tr("Opacity","不透明度"),66,i->{
-            int alpha=Math.round(255*i/100f);swatch.setBackground(k.panel(18,(k.accent&0x00ffffff)|(alpha<<24)));
+        k.add(card,status,7);
+        SeekBar position=meter(card,tr("Lens position","镜片位置"),65,i->graphic.position(i/100f));
+        graphic.onDrag=position::setProgress;
+        positionMeter[0]=position;
+        String[] labels={tr("Refraction","折射强度"),tr("Frost","磨砂强度"),
+            tr("Edge light","边缘高光"),tr("Tint coverage","底色覆盖")};
+        for(int j=0;j<labels.length;j++){
+            final int field=j;
+            meters[j]=meter(card,labels[j],values[0][j],value->{
+                int i=mode[0];int[] v=values[i];v[field]=value;
+                graphic.preset(ids[i],v[0]/100f,v[1]/100f,v[2]/100f,v[3]/100f);
+                if(field==1&&!own.isChecked()&&!syncing[0]){
+                    syncing[0]=true;ownMeter[0].setProgress(value);syncing[0]=false;
+                }
+            });
+        }
+        k.add(card,own,8);
+        ownMeter[0]=meter(card,tr("Button frost","按钮磨砂"),values[0][1],value->{
+            if(syncing[0]||!own.isChecked())return;
+            localFrost[mode[0]]=value;graphic.overrideButtonFrost(value/100f);
         });
-        k.add(area,sample,12);
+        own.setOnCheckedChangeListener((v,checked)->{
+            if(syncing[0])return;
+            int i=mode[0];localFrost[i]=checked?values[i][1]:null;refresh.run();
+        });
+        k.add(card,k.button(tr("Reset this material","恢复当前材质"),()->{
+            values[mode[0]]=defaults[mode[0]].clone();localFrost[mode[0]]=null;refresh.run();
+        }),9);
+        refresh.run();
+        k.add(area,card,14);
     }
     private void density(){
         LinearLayout card=k.card(tr("Current display","当前显示"));

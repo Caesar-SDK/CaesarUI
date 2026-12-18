@@ -1,41 +1,92 @@
-# CaesarUI 0.2
+<div align="center">
 
-CaesarUI 是基于 C++20 和 Dear ImGui 的桌面组件库。基础组件只依赖 ImGui。可选 DX11 光学层为卡片和镜片提供实时背景折射。Windows 组件展厅包含 19 个页面，可以直接操作控件、调整主题和检查数据密度。
+# CaesarUI
 
-[24 秒交互预览](docs/preview/caesarui.mp4) · [浅色首页](docs/preview/overview-light.png) · [可编辑表格](docs/preview/table-zh.png) · [设计分析](docs/LIQUID_GLASS.md) · [组件目录](COMPONENTS.md)
+**现代 C++20 · Dear ImGui 液态玻璃原生组件库**
 
-![中文展厅](docs/preview/overview-zh.png)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg)
+![Platform: Windows x64 | Android](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Android-0078D6.svg)
 
-## 构建展厅
+Header-only 核心 · 实时光学折射 · 解析弹簧动效 · 10 万行亚毫秒虚拟表格
 
-在带有 Windows SDK、CMake 3.22+ 和 Ninja 的 Visual Studio x64 开发终端运行以下命令。项目已带 Dear ImGui 1.91.9，无需额外下载字体和图标。
+[组件目录](COMPONENTS.md) · [材质与桌面合成](docs/MATERIALS.md) · [液态玻璃设计](docs/LIQUID_GLASS.md) · [数据表格](docs/DATA_TABLE.md) · [性能与验证](docs/VALIDATION.md) · [路线图](ROADMAP.md)
+
+</div>
+
+---
+
+![CaesarUI 中文展厅](docs/preview/overview-zh.png)
+
+## 核心特性
+
+- **轻量零重型运行时**：纯 C++20 Header-only 核心（`CaesarUI::UI`），基础组件仅依赖 Dear ImGui（仓库内置 1.91.9），可零入侵嵌入现有 ImGui 应用。
+- **三层光学材质体系**：
+  - **硬件背景折射**（`CaesarUI::DX11` / Android OpenGL ES 3）：基于圆角 SDF 与多环交错采样实现**液态玻璃 / 磨砂 / 亚克力 / 实色**实时背景折射，前景文字在合成后渲染，高分屏下锐利清晰。
+  - **零抓帧表面光**（`GlassSurface`）：直接通过 `ImDrawList` 绘制柔和投影、接触阴影与方向高光，不增加 Render Pass。
+  - **Windows 11 桌面合成**：支持 Windows 11 22H2+ 系统级桌面亚克力透窗。
+- **亚毫秒级性能**：2560×1580（200% DPI）下总览页 CPU P50 仅 **0.215 ms**、GPU P50 仅 **0.048 ms**；10 万行虚拟滚动表格保持亚毫秒提交。
+- **开箱即用的 19 页交互展厅**：覆盖核心控件、可编辑数据表格、树形表、日历时间线、图表、材质实验室、动效标尺与玻璃层回归检查，支持中英文、深浅色、高对比度与多档 DPI。
+
+---
+
+## 视觉与交互预览
+
+### 浅色主题 & 材质实验室
+| 浅色展厅总览 | 四材质对比（液态 / 磨砂 / 亚克力 / 实色） |
+| :---: | :---: |
+| ![浅色展厅](docs/preview/overview-light.png) | ![材质实验室](docs/preview/materials-zh.png) |
+
+### 数据展示（可编辑表格 · 树形表格 · 日历与图表）
+| 10 万行可编辑表格 | 树形表格 |
+| :---: | :---: |
+| ![可编辑表格](docs/preview/table-zh.png) | ![树形表格](docs/preview/tree-zh.png) |
+
+| 日历与时间线 | 图表组件 |
+| :---: | :---: |
+| ![日历与时间线](docs/preview/calendar-zh.png) | ![图表组件](docs/preview/chart-zh.png) |
+
+> 更多预览：[24 秒 60fps 交互演示视频](docs/preview/caesarui.mp4) · [参数继承示例](docs/preview/materials-inheritance.png) · [浅色表格](docs/preview/table-light.png) · [表单控件](docs/preview/form-zh.png)
+
+---
+
+## 快速构建展厅
+
+### 环境要求
+- Windows 10 / 11 (x64)
+- Visual Studio 2022（MSVC C++20）
+- CMake 3.22+、Ninja
+
+### 编译与运行
+在 Visual Studio x64 开发者命令行下执行（已内置 Dear ImGui 1.91.9，无需额外下载字体或图标）：
 
 ```powershell
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCAESARUI_GALLERY_OUTPUT_NAME=CaesarUI-Studio
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
-.\build\CaesarUI-Studio.exe
+.\build\CaesarUIGallery.exe
 ```
 
-首次配置省略 `CAESARUI_GALLERY_OUTPUT_NAME` 时默认生成 `CaesarUIGallery.exe`。可自行指定并排运行的文件名。展厅使用 Windows 现有的 Segoe UI、Consolas 和微软雅黑。中文显示依赖系统 CJK 字体。展厅只将语言、主题和强调色保存到 `HKCU\Software\CaesarUI\Gallery`。设备和文件使用模拟数据。
-
-- **总览**　拖动风景上的镜片，试用下方六组控件。右上角切换语言、外观和检查器。按 Ctrl+K 搜索，回车进入结果。
-- **数据展示**　点击表头排序，拖动列边缘或标题调整宽度和顺序。双击行或选中后按 F2 重命名。按回车提交，Esc 取消。试试[树形表格](docs/preview/tree-zh.png)、[日历与时间线](docs/preview/calendar-zh.png)和[图表](docs/preview/chart-zh.png)。
-- **玻璃回归**　分别切换壁纸和内容，检查播放底栏、列表选中态、队列、歌词是否透出了正确的层。[接入与验收](docs/GLASS_REGRESSION.md)
-- **材质实验室**　在[同一组按钮和卡片](docs/preview/materials-zh.png)上比较液态玻璃、磨砂玻璃、亚克力与实色。切换到[参数继承](docs/preview/materials-inheritance.png)，分别编辑应用值和右侧局部值。支持复制 C++ 配置。[API、参数表与桌面亚克力接入](docs/MATERIALS.md)
-- **Windows 桌面**　在材质实验室选择 Windows 桌面，把展厅移到其他窗口上方，调低「底色占比」观察系统合成。Windows 11 22H2 及以上且启用透明效果时可用，失焦或系统限制时效果可能变实。
-- **动效**　在动效实验室拖动标尺并中途反向。在[表单](docs/preview/form-zh.png)检查长列表搜索、文本、步进和日期滚轮。
+---
 
 ## 嵌入已有应用
 
+### CMake 集成
 ```cmake
 set(CAESARUI_BUILD_GALLERY OFF CACHE BOOL "" FORCE)
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
 add_subdirectory(path/to/CaesarUI)
+
+# 仅使用基础组件（跨平台，无 DX11 依赖）
 target_link_libraries(your_app PRIVATE CaesarUI::UI)
+
+# 或启用 Windows DX11 光学折射层
+target_link_libraries(your_app PRIVATE CaesarUI::DX11)
 ```
 
-已有名为 `imgui` 的目标时可设置 `CAESARUI_BUNDLED_IMGUI=OFF`。使用同一份 ImGui 和编译配置。对 MSVC 的 C++ 编译单元，`CaesarUI::UI` 会传递 `/utf-8`。使用本地代码页的旧工程应留意源文件编码。无需测试目标时在配置阶段传入 `-DBUILD_TESTING=OFF`。需要 DX11 光学层时使用 `CaesarUI::DX11`，后端合成顺序参考 [platform_win32.cpp](examples/gallery/platform_win32.cpp)。从旧版升级后请完整重编译，光学相关结构体增加了字段。
+> 若宿主工程已有 `imgui` 目标，可传入 `-DCAESARUI_BUNDLED_IMGUI=OFF` 复用同一份 ImGui。
 
+### 最小代码示例
 ```cpp
 #include <caesarui/caesarui.hpp>
 
@@ -44,14 +95,12 @@ struct Settings {
     bool enabled = true;
     std::string name;
 
-    // 创建 ImGuiContext 后调用。主题、字体 DPI 或当前 context 变化时重新应用。
     void configure(float scale) {
         design.scale = scale;
         design.mode = caesarui::ThemeMode::Dark;
         design.Apply();
     }
 
-    // 每帧在 ImGui::NewFrame() 和 ImGui::Render() 之间调用。
     bool draw() {
         bool save = false;
         if (ImGui::Begin("Settings")) {
@@ -65,18 +114,32 @@ struct Settings {
 };
 ```
 
-## 数据表格
+---
 
-[DataTable 接入示例与事件约定](docs/DATA_TABLE.md) · [浅色表格](docs/preview/table-light.png) · [集成代码](examples/gallery/data_pages.hpp)
+## 跨平台展厅（Android）
 
-![可编辑表格](docs/preview/table-zh.png)
+[Android NDK 展厅](examples/android/README.md) 共享同一套 19 页 C++ / Dear ImGui 界面与材质折射数学模型（OpenGL ES 3，面向 `arm64-v8a`），原生适配触控、输入法与可选倾斜光效。
 
-## 范围与验收
+---
 
-[主题和尺寸](docs/DESIGN.md) · [验证与性能](docs/VALIDATION.md) · [第三方依赖](docs/THIRD_PARTY.md) · [待办与发布检查](ROADMAP.md)
+## 实际应用
 
-当前实测环境是 Windows x64、MSVC 和 D3D11。图表、文件管理、设备列表等页面是组合示例。请按[组件目录](COMPONENTS.md)判断可独立调用的接口。高对比度和减少动效已接入，读屏桥接、混合 DPI 多屏与长时间资源占用仍需在目标产品中验收。
+- **[CaesarMusic](https://github.com/Caesar-SDK/CaesarMusic)** — 基于 CaesarUI 构建的轻量级 Windows 原生液态玻璃音乐播放器。
 
-## Android gallery
+---
 
-The [Android NDK gallery](examples/android/README.md) runs the same 19 C++ / Dear ImGui pages as Windows, packaged only for arm64-v8a. The OpenGL ES 3 renderer uses the shared material and refraction math; Android supplies touch, the input method, and optional tilt. Windows desktop composition remains Windows-only.
+## 延伸文档
+
+- [组件目录与 API 范围](COMPONENTS.md)
+- [液态玻璃光学原理](docs/LIQUID_GLASS.md)
+- [材质系统与 Windows 桌面亚克力](docs/MATERIALS.md)
+- [DataTable 接入与事件约定](docs/DATA_TABLE.md)
+- [主题、尺寸与设计规范](docs/DESIGN.md)
+- [验证报告与性能采样](docs/VALIDATION.md)
+- [第三方依赖说明](docs/THIRD_PARTY.md)
+
+---
+
+## 开源协议
+
+本项目采用 **[MIT License](LICENSE)** 开源。

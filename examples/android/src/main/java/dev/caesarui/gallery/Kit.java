@@ -213,13 +213,8 @@ public final class Kit {
         v.setMax(Math.max(1, max));
         v.setProgress(Math.max(0, Math.min(value, v.getMax())));
         v.setProgressDrawable(sliderTrack());
-        StateListDrawable states = new StateListDrawable();
-        states.addState(new int[]{android.R.attr.state_pressed}, thumb(true, false));
-        states.addState(new int[]{android.R.attr.state_focused}, thumb(false, true));
-        states.addState(new int[0], thumb(false, false));
         v.setSplitTrack(false);
-        v.setThumb(states);
-        v.setThumbOffset(dp(17));
+        sliderMaterial(v, SliderMaterial.LIQUID);
         v.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
                 if (onChange != null) onChange.accept(progress);
@@ -320,9 +315,30 @@ public final class Kit {
         return layers;
     }
 
-    private GradientDrawable thumb(boolean pressed, boolean focused) {
+    enum SliderMaterial { LIQUID, FROSTED, ACRYLIC, SOLID }
+
+    void sliderMaterial(SeekBar bar, SliderMaterial material) {
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_pressed}, thumb(material, true, false));
+        states.addState(new int[]{android.R.attr.state_focused}, thumb(material, false, true));
+        states.addState(new int[0], thumb(material, false, false));
+        bar.setThumb(states);
+        bar.setThumbOffset(dp(17));
+    }
+
+    private GradientDrawable thumb(SliderMaterial material, boolean pressed, boolean focused) {
+        if(mode != 2 && material == SliderMaterial.SOLID){
+            GradientDrawable d=new GradientDrawable();
+            d.setColor(mode==1?Color.WHITE:mix(surface,Color.WHITE,pressed?.92:.83));
+            d.setCornerRadius(dp(13));
+            d.setStroke(dp(focused?2:1),focused?accentInk:mix(border,text,mode==1?.34:.16));
+            d.setSize(dp(34),dp(23));
+            return d;
+        }
         final int lens = mode == 2 ? bg : mix(surface, Color.WHITE, mode == 1 ? .30 : .21);
-        final int fill = mode == 2 ? lens : alpha(lens, pressed ? 110 : 184);
+        final int density=material==SliderMaterial.FROSTED?209:material==SliderMaterial.ACRYLIC?237:184;
+        final int face=material==SliderMaterial.ACRYLIC?mix(lens,accent,.12):lens;
+        final int fill=mode==2?lens:alpha(face,pressed?density-74:density);
         final int rim = focused ? accentInk : mix(border, Color.WHITE, mode == 2 ? 1 : mode == 1 ? .12 : .53);
         GradientDrawable d = glass(13, fill, rim, focused || mode == 2 ? 2 : 1);
         d.setSize(dp(34), dp(23));
